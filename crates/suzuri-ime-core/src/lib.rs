@@ -184,6 +184,25 @@ ai /AI/
             ..Default::default()
         });
 
+        // `Shift+V` `s` must keep `▽vs` in preedit (NOT drop `v` -> `▽s`), and BS recovers `▽v` -> `▽ヴぁ`!
+        let r_v = sess.handle_key(&mut engine, None, &KeyEvent::char_key('V'));
+        assert_eq!(r_v.preedit[0].text, "▽v");
+        let r_vs = sess.handle_key(&mut engine, None, &KeyEvent::char_key('s'));
+        assert_eq!(r_vs.preedit[0].text, "▽vs");
+        let r_vs_sp = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::SPACE));
+        assert_eq!(r_vs_sp.candidates[0].surface, "VS");
+        sess.reset();
+
+        // Typing typo `▽ks` -> BS recovers `▽k` -> `a` becomes `▽か`!
+        sess.handle_key(&mut engine, None, &KeyEvent::char_key('K'));
+        let r_ks = sess.handle_key(&mut engine, None, &KeyEvent::char_key('s'));
+        assert_eq!(r_ks.preedit[0].text, "▽ks");
+        let r_k = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::BACKSPACE));
+        assert_eq!(r_k.preedit[0].text, "▽k");
+        let r_ka = sess.handle_key(&mut engine, None, &KeyEvent::char_key('a'));
+        assert_eq!(r_ka.preedit[0].text, "▽か");
+        sess.reset();
+
         // Meltype bilingual Shift mode: `Shift+G` `oogle` + Space -> `Google` #1!
         let mut k_en: Vec<KeyEvent> = "Google".chars().map(KeyEvent::char_key).collect();
         k_en.push(KeyEvent::special(keysym::SPACE));

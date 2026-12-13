@@ -976,6 +976,16 @@ impl ImeSession {
                             }
                         }
                     } else {
+                        // First consonant still pending (e.g. `Shift+V` + `Shift+S` => `VS`)
+                        if !raw_ascii.is_empty() && ch.is_ascii_uppercase() {
+                            *explicit_camelcase = true;
+                            if let Some(first) = raw_ascii.chars().next() {
+                                let mut rebuilt = String::with_capacity(raw_ascii.len() + 1);
+                                rebuilt.push(first.to_ascii_uppercase());
+                                rebuilt.push_str(&raw_ascii[first.len_utf8()..]);
+                                *raw_ascii = rebuilt;
+                            }
+                        }
                         raw_ascii.push(ch);
                         let emitted = romaji.push_char_with(&rules, ch.to_ascii_lowercase());
                         if !emitted.is_empty() {
@@ -2074,17 +2084,51 @@ impl ImeSession {
 
     fn handle_composing_erase(&mut self, is_delete: bool) {
         let mut should_idle = false;
+        let rules = self.romaji_rules.clone();
+        let is_skk_bilingual =
+            self.config.style == InputStyle::SkkHybrid && self.config.enable_bilingual_shift;
         if let Phase::Composing {
             kana,
             cursor_char,
             romaji,
             raw_ascii,
+            explicit_camelcase,
             okuri_kana,
             okuri_romaji,
+            abbrev,
             ..
         } = &mut self.phase
         {
-            if is_delete {
+            if !is_delete
+                && is_skk_bilingual
+                && !*abbrev
+                && okuri_kana.is_none()
+                && (romaji.had_dropped_alpha() || *explicit_camelcase)
+            {
+                // Replay romaji cleanly from `raw_ascii` after popping 1 char so
+                // `▽vs` -> BS -> `▽v` cleanly resets `had_dropped_alpha`!
+                raw_ascii.pop();
+                if raw_ascii.is_empty() {
+                    should_idle = true;
+                } else {
+                    *explicit_camelcase = raw_ascii.chars().skip(1).any(|c| c.is_ascii_uppercase());
+                    let mut new_romaji = RomajiBuffer::new();
+                    let mut new_kana = String::new();
+                    for c in raw_ascii.chars() {
+                        if c.is_ascii_digit() {
+                            new_kana.push_str(&new_romaji.flush_all());
+                            new_kana.push(c);
+                        } else {
+                            new_kana.push_str(
+                                &new_romaji.push_char_with(&rules, c.to_ascii_lowercase()),
+                            );
+                        }
+                    }
+                    *kana = new_kana;
+                    *romaji = new_romaji;
+                    *cursor_char = kana.chars().count();
+                }
+            } else if is_delete {
                 if romaji.is_empty() && okuri_kana.is_none() {
                     if *cursor_char < kana.chars().count() {
                         remove_at_char(kana, *cursor_char);
@@ -2105,7 +2149,7 @@ impl ImeSession {
             } else if kana.is_empty() {
                 should_idle = true;
             }
-            if kana.is_empty() && romaji.is_empty() && okuri_kana.is_none() {
+            if kana.is_empty() && romaji.is_empty() && okuri_kana.is_none() && raw_ascii.is_empty() {
                 should_idle = true;
             }
         }
@@ -2284,10 +2328,14 @@ impl ImeSession {
     }
 
     fn extract_and_clear_composing_for_raw_commit(&mut self) -> String {
+        let is_skk_bilingual =
+            self.config.style == InputStyle::SkkHybrid && self.config.enable_bilingual_shift;
         let commit = if let Phase::Composing {
             kana,
             cursor_char,
             romaji,
+            raw_ascii,
+            explicit_camelcase,
             okuri_kana,
             okuri_romaji,
             abbrev,
@@ -2296,6 +2344,12 @@ impl ImeSession {
         {
             if *abbrev {
                 kana.clone()
+            } else if is_skk_bilingual
+                && okuri_kana.is_none()
+                && !raw_ascii.is_empty()
+                && (romaji.had_dropped_alpha() || *explicit_camelcase)
+            {
+                raw_ascii.clone()
             } else {
                 let fl = romaji.flush_all();
                 if !fl.is_empty() {
@@ -2355,11 +2409,12 @@ impl ImeSession {
                 kana,
                 cursor_char,
                 romaji,
+                raw_ascii,
+                explicit_camelcase,
                 okuri_kana,
                 okuri_romaji,
                 abbrev,
                 completion,
-                ..
             } => {
                 let mut text = String::new();
                 if self.config.style == InputStyle::SkkHybrid {
@@ -2368,20 +2423,32 @@ impl ImeSession {
                         text.push('/');
                     }
                 }
-                let prefix_byte_len = text.len();
-                let split_byte = char_to_byte_idx(kana, *cursor_char);
-                text.push_str(&kana[..split_byte]);
-                text.push_str(romaji.pending());
-                let cur_byte = prefix_byte_len + split_byte + romaji.pending().len();
-                text.push_str(&kana[split_byte..]);
+                let show_bilingual_raw = self.config.style == InputStyle::SkkHybrid
+                    && !*abbrev
+                    && self.config.enable_bilingual_shift
+                    && okuri_kana.is_none()
+                    && !raw_ascii.is_empty()
+                    && (romaji.had_dropped_alpha() || *explicit_camelcase);
 
-                if let Some(ok) = okuri_kana {
-                    text.push('*');
-                    text.push_str(ok);
-                    text.push_str(okuri_romaji.pending());
+                if show_bilingual_raw {
+                    text.push_str(raw_ascii);
                     cursor_pos_override = Some(text.len());
                 } else {
-                    cursor_pos_override = Some(cur_byte);
+                    let prefix_byte_len = text.len();
+                    let split_byte = char_to_byte_idx(kana, *cursor_char);
+                    text.push_str(&kana[..split_byte]);
+                    text.push_str(romaji.pending());
+                    let cur_byte = prefix_byte_len + split_byte + romaji.pending().len();
+                    text.push_str(&kana[split_byte..]);
+
+                    if let Some(ok) = okuri_kana {
+                        text.push('*');
+                        text.push_str(ok);
+                        text.push_str(okuri_romaji.pending());
+                        cursor_pos_override = Some(text.len());
+                    } else {
+                        cursor_pos_override = Some(cur_byte);
+                    }
                 }
 
                 preedit.push(PreeditSpan {
@@ -2389,8 +2456,10 @@ impl ImeSession {
                     style: PreeditStyle::Underline,
                 });
 
-                if let Some((comp_r, comp_s)) = completion {
-                    aux_up = format!("Tab補完: {comp_s} ({comp_r})");
+                if !show_bilingual_raw {
+                    if let Some((comp_r, comp_s)) = completion {
+                        aux_up = format!("Tab補完: {comp_s} ({comp_r})");
+                    }
                 }
             }
             Phase::Converting {
