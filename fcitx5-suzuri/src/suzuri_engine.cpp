@@ -19,12 +19,25 @@ namespace {
 
 class SuzuriCandidateWord : public fcitx::CandidateWord {
 public:
+    template <typename Self>
+    static void applyAnnotation(Self &self, fcitx::Text &text, const std::string &ann) {
+        if constexpr (requires { self.setComment(fcitx::Text{}); }) {
+            self.setText(text);
+            self.setComment(fcitx::Text(ann));
+        } else {
+            text.append(" ");
+            text.append(ann);
+            self.setText(text);
+        }
+    }
+
     SuzuriCandidateWord(SuzuriEngine *engine, int index, const CandidateItem &item)
         : engine_(engine), index_(index) {
         fcitx::Text text(item.surface);
-        setText(text);
         if (!item.annotation.empty()) {
-            setComment(fcitx::Text(item.annotation));
+            applyAnnotation(*this, text, item.annotation);
+        } else {
+            setText(text);
         }
     }
 
