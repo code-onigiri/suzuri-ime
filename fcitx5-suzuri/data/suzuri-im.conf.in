@@ -1,0 +1,8 @@
+[InputMethod]
+Name=Suzuri
+Name[ja]=Suzuri
+Icon=fcitx-skk
+Label=硯
+LangCode=ja
+Addon=suzuri
+Configurable=True

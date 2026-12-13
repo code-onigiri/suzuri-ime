@@ -1,0 +1,9 @@
+[package]
+name = "suzuri-server"
+version = "0.1.0"
+edition = "2024"
+description = "Low-latency Unix-socket daemon for suzuri-ime"
+
+[dependencies]
+suzuri-ime-core = { path = "../suzuri-ime-core" }
+suzuri-skk = { path = "../suzuri-skk" }

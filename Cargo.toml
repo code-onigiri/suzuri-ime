@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/suzuri-skk",
+    "crates/suzuri-ime-core",
+    "crates/suzuri-server",
+]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

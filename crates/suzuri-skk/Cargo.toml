@@ -1,0 +1,10 @@
+[package]
+name = "suzuri-skk"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Sub-1ms pure-Rust contextual neural reranker and dictionary engine for SKK and SKK-derived IMEs"
+
+[lib]
+name = "suzuri_skk"
+path = "src/lib.rs"
