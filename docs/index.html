@@ -1,1197 +1,532 @@
 <!DOCTYPE html>
-<html lang="ja" data-theme="dark">
+<html lang="ja">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>suzuri-ime（硯 IME）— 思考より速く、文脈を読む日本語 IME</title>
-  <meta name="description" content="p99 ≤ 0.194ms の超低遅延 Pure-Rust ニューラル文脈かな漢字変換。SKK 派生ハイブリッド＆通常 IME 両対応、Meltype 風日英シームレス変換、全 27 アクションカスタムキーマップ搭載の Fcitx5 日本語 IME。" />
-  <meta property="og:title" content="suzuri-ime（硯 IME）v1.0.0" />
-  <meta property="og:description" content="推論 p99 0.194ms・AJIMEE-SKK Test Top-1 90.24%・日英統一 v10 NN・外部 Rust クレート依存ゼロの次世代 Fcitx5 日本語 IME。" />
-  <meta property="og:type" content="website" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2312141a'/%3E%3Crect x='6' y='6' width='52' height='52' rx='10' fill='none' stroke='%23e04838' stroke-width='3'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='34' font-family='serif' fill='%23f3f1ea'%3E%E7%A1%AF%3C/text%3E%3C/svg%3E" />
+  <title>suzuri-ime（硯 IME）</title>
+  <meta name="description" content="p99 ≤ 0.194ms の超低遅延 Pure-Rust ニューラル文脈かな漢字変換。SKK 派生ハイブリッド＆通常 IME 両対応の Fcitx5 日本語 IME。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%2314161a'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='34' font-family='serif' fill='%23f2efe8'%3E%E7%A1%AF%3C/text%3E%3C/svg%3E" />
   <style>
     :root {
-      --bg: #0b0d11;
-      --bg-elev: #12151c;
-      --bg-card: #161a23;
-      --bg-code: #0e1117;
-      --border: rgba(243, 241, 234, 0.09);
-      --border-strong: rgba(243, 241, 234, 0.18);
-      --text: #f3f1ea;
-      --text-muted: #9da4b2;
-      --text-subtle: #6e7687;
-      --accent: #e04838;
-      --accent-soft: rgba(224, 72, 56, 0.14);
-      --cyan: #4cd4c0;
-      --cyan-soft: rgba(76, 212, 192, 0.13);
-      --gold: #eab676;
-      --shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
-      --font-sans: "Inter", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
-      --font-serif: "Hiragino Mincho ProN", "Noto Serif JP", "Yu Mincho", Georgia, serif;
-      --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, monospace;
+      color-scheme: light dark;
+      --bg: #faf9f6;
+      --surface: #f2f0ea;
+      --border: #e2dfd7;
+      --text: #1c1d20;
+      --muted: #5c606a;
+      --accent: #b83b2e;
+      --code-bg: #17191e;
+      --code-fg: #e7e9ee;
+      --font-sans: "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", system-ui, -apple-system, sans-serif;
+      --font-serif: "Hiragino Mincho ProN", "Noto Serif JP", Georgia, serif;
+      --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, monospace;
     }
 
-    html[data-theme="light"] {
-      --bg: #faf8f3;
-      --bg-elev: #f3efe6;
-      --bg-card: #ffffff;
-      --bg-code: #151821;
-      --border: rgba(20, 24, 34, 0.10);
-      --border-strong: rgba(20, 24, 34, 0.22);
-      --text: #16181f;
-      --text-muted: #4f5665;
-      --text-subtle: #798192;
-      --accent: #c9382b;
-      --accent-soft: rgba(201, 56, 43, 0.10);
-      --cyan: #0f8b7d;
-      --cyan-soft: rgba(15, 139, 125, 0.10);
-      --gold: #a66c1f;
-      --shadow: 0 18px 50px rgba(18, 22, 34, 0.09);
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #111215;
+        --surface: #181a1f;
+        --border: #282b33;
+        --text: #eceae4;
+        --muted: #989da8;
+        --accent: #d95647;
+        --code-bg: #16181d;
+        --code-fg: #e4e6ec;
+      }
+    }
+
+    html[data-theme="dark"] {
+      --bg: #111215;
+      --surface: #181a1f;
+      --border: #282b33;
+      --text: #eceae4;
+      --muted: #989da8;
+      --accent: #d95647;
+      --code-bg: #16181d;
+      --code-fg: #e4e6ec;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    html { scroll-behavior: smooth; }
     body {
       background: var(--bg);
       color: var(--text);
       font-family: var(--font-sans);
-      line-height: 1.65;
+      font-size: 15px;
+      line-height: 1.75;
       -webkit-font-smoothing: antialiased;
-      overflow-x: hidden;
     }
 
-    /* Subtle radial ink glow */
-    .bg-glow {
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: -1;
-      background:
-        radial-gradient(60rem 35rem at 15% -10%, rgba(224, 72, 56, 0.10), transparent 60%),
-        radial-gradient(50rem 32rem at 85% 5%, rgba(76, 212, 192, 0.08), transparent 60%);
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 0 22px;
     }
 
-    a { color: inherit; text-decoration: none; }
-    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
 
-    /* Nav */
     header {
-      position: sticky;
-      top: 0;
-      z-index: 50;
-      backdrop-filter: blur(14px);
-      -webkit-backdrop-filter: blur(14px);
-      background: color-mix(in srgb, var(--bg) 82%, transparent);
       border-bottom: 1px solid var(--border);
+      padding: 18px 0;
     }
-    .nav {
+    .topbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      height: 64px;
       gap: 16px;
+      flex-wrap: wrap;
     }
     .brand {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 12px;
+      gap: 10px;
+      color: var(--text);
       font-weight: 700;
-      letter-spacing: 0.02em;
+      font-size: 16px;
     }
-    .hanko {
-      width: 34px;
-      height: 34px;
-      border-radius: 8px;
-      border: 2px solid var(--accent);
-      background: var(--accent-soft);
-      display: grid;
+    .brand:hover { text-decoration: none; }
+    .mark {
+      display: inline-grid;
       place-items: center;
-      font-family: var(--font-serif);
-      font-size: 19px;
-      color: var(--accent);
-      font-weight: 700;
-      line-height: 1;
-    }
-    .brand-sub {
-      font-size: 12px;
-      font-family: var(--font-mono);
-      color: var(--cyan);
-      background: var(--cyan-soft);
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
-    }
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 22px;
-      font-size: 14px;
-      color: var(--text-muted);
-    }
-    .nav-links a:hover { color: var(--text); }
-    .nav-actions { display: flex; align-items: center; gap: 10px; }
-    .icon-btn {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      color: var(--text);
-      height: 36px;
-      padding: 0 12px;
-      border-radius: 8px;
-      cursor: pointer;
-      font-size: 13px;
-      font-family: var(--font-sans);
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      transition: border-color 0.15s, transform 0.15s;
-    }
-    .icon-btn:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-
-    /* Buttons */
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      padding: 12px 22px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 15px;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s, background 0.15s;
-    }
-    .btn-primary {
-      background: var(--accent);
-      color: #fff;
-      box-shadow: 0 8px 28px rgba(224, 72, 56, 0.30);
-    }
-    .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 12px 32px rgba(224, 72, 56, 0.42); }
-    .btn-secondary {
-      background: var(--bg-card);
-      color: var(--text);
-      border-color: var(--border-strong);
-    }
-    .btn-secondary:hover { transform: translateY(-2px); border-color: var(--cyan); }
-
-    /* Hero */
-    .hero { padding: 72px 0 48px; }
-    .hero-grid {
-      display: grid;
-      grid-template-columns: 1.05fr 0.95fr;
-      gap: 44px;
-      align-items: center;
-    }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 13px;
-      font-family: var(--font-mono);
-      color: var(--cyan);
-      background: var(--cyan-soft);
-      border: 1px solid color-mix(in srgb, var(--cyan) 30%, transparent);
-      padding: 5px 12px;
-      border-radius: 999px;
-      margin-bottom: 20px;
-    }
-    .pill-dot {
-      width: 7px; height: 7px; border-radius: 50%;
-      background: var(--cyan);
-      box-shadow: 0 0 10px var(--cyan);
-    }
-    h1 {
-      font-size: clamp(36px, 5vw, 56px);
-      line-height: 1.15;
-      letter-spacing: -0.02em;
-      font-weight: 800;
-      margin-bottom: 20px;
-    }
-    h1 .serif-accent {
-      font-family: var(--font-serif);
-      color: var(--accent);
-      font-weight: 700;
-    }
-    .hero-desc {
-      font-size: 16.5px;
-      color: var(--text-muted);
-      margin-bottom: 28px;
-      max-width: 540px;
-    }
-    .hero-cta { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
-    .hero-badges {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      font-size: 12.5px;
-      color: var(--text-subtle);
-      font-family: var(--font-mono);
-    }
-    .hero-badges span {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      padding: 4px 10px;
-      border-radius: 6px;
-    }
-
-    /* Interactive Demo Window */
-    .demo-shell {
-      background: var(--bg-card);
-      border: 1px solid var(--border-strong);
-      border-radius: 16px;
-      box-shadow: var(--shadow);
-      overflow: hidden;
-    }
-    .demo-titlebar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 12px 16px;
-      background: var(--bg-elev);
-      border-bottom: 1px solid var(--border);
-      font-size: 12px;
-      font-family: var(--font-mono);
-      color: var(--text-muted);
-    }
-    .demo-titlebar-mid {
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-    #demoModeBadge {
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .dots { display: flex; gap: 6px; }
-    .dots i { width: 10px; height: 10px; border-radius: 50%; display: block; opacity: 0.7; }
-    .dots i:nth-child(1) { background: #e04838; }
-    .dots i:nth-child(2) { background: #eab676; }
-    .dots i:nth-child(3) { background: #4cd4c0; }
-
-    .demo-scenarios {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      background: color-mix(in srgb, var(--bg-elev) 50%, transparent);
-    }
-    .scen-btn {
-      font-size: 12px;
-      padding: 5px 10px;
-      border-radius: 7px;
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      color: var(--text-muted);
-      cursor: pointer;
-      font-family: var(--font-sans);
-      transition: all 0.15s;
-    }
-    .scen-btn:hover { color: var(--text); border-color: var(--border-strong); }
-    .scen-btn.active {
-      background: var(--accent-soft);
-      color: var(--text);
-      border-color: var(--accent);
-      font-weight: 600;
-    }
-
-    .demo-stage {
-      padding: 20px 20px 18px;
-      min-height: 292px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 14px;
-    }
-    .editor-line {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 14px 16px;
-      font-size: 19px;
-      min-height: 60px;
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 2px;
-    }
-    .ctx-text { color: var(--text-muted); }
-    .preedit-hi {
-      background: var(--accent-soft);
-      color: var(--text);
-      border-bottom: 2px solid var(--accent);
-      padding: 1px 6px;
-      border-radius: 4px;
-      font-weight: 600;
-    }
-    .preedit-sub {
-      color: var(--cyan);
-      border-bottom: 2px dashed var(--cyan);
-      padding: 1px 4px;
-    }
-    .caret {
-      display: inline-block;
-      width: 2px;
-      height: 1.15em;
-      background: var(--cyan);
-      margin-left: 2px;
-      animation: blink 1s step-end infinite;
-    }
-    @keyframes blink { 50% { opacity: 0; } }
-
-    .cand-popup {
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 10px;
-      padding: 8px;
-      display: flex;
-      flex-direction: column;
-      gap: 4px;
-    }
-    .cand-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 6px 10px;
-      border-radius: 7px;
-      font-size: 14.5px;
-    }
-    .cand-row.selected {
-      background: var(--accent-soft);
-      border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    }
-    .cand-left { display: flex; align-items: center; gap: 10px; }
-    .cand-num {
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--text-subtle);
-      width: 18px;
-    }
-    .cand-row.selected .cand-num { color: var(--accent); font-weight: 700; }
-    .cand-surf { font-weight: 600; }
-    .cand-ann {
-      font-size: 12px;
-      color: var(--text-muted);
-      font-family: var(--font-mono);
-    }
-    .demo-meta {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 12px;
-      font-family: var(--font-mono);
-      color: var(--text-subtle);
-    }
-    .demo-lat { color: var(--cyan); font-weight: 600; }
-    .kbd-seq { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-    kbd {
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      padding: 2px 6px;
+      width: 28px;
+      height: 28px;
+      border: 1.5px solid var(--accent);
       border-radius: 5px;
-      background: var(--bg-elev);
-      border: 1px solid var(--border-strong);
-      color: var(--text);
-    }
-
-    /* Telemetry Strip */
-    .metrics {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
-      margin: 28px 0 72px;
-    }
-    .metric-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 22px 20px;
-    }
-    .metric-val {
-      font-family: var(--font-mono);
-      font-size: clamp(26px, 3vw, 34px);
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      color: var(--text);
-      margin-bottom: 4px;
-    }
-    .metric-val.cyan { color: var(--cyan); }
-    .metric-val.accent { color: var(--accent); }
-    .metric-lbl { font-size: 13.5px; font-weight: 600; margin-bottom: 3px; }
-    .metric-sub { font-size: 12px; color: var(--text-subtle); }
-
-    /* Sections */
-    section { padding: 64px 0; }
-    .sec-head { margin-bottom: 36px; max-width: 680px; }
-    .sec-eyebrow {
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.12em;
-      color: var(--accent);
-      font-weight: 700;
-      margin-bottom: 8px;
-    }
-    h2 {
-      font-size: clamp(26px, 3.4vw, 36px);
-      line-height: 1.25;
-      letter-spacing: -0.015em;
-      margin-bottom: 10px;
-    }
-    .sec-sub { color: var(--text-muted); font-size: 15.5px; }
-
-    /* Feature Bento Grid */
-    .bento {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 18px;
-    }
-    .feat-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 24px;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      transition: border-color 0.2s, transform 0.2s;
-    }
-    .feat-card:hover { border-color: var(--border-strong); transform: translateY(-2px); }
-    .feat-icon {
-      width: 38px; height: 38px; border-radius: 10px;
-      background: var(--accent-soft);
-      border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
-      display: grid; place-items: center;
-      font-family: var(--font-mono);
+      font-family: var(--font-serif);
       font-size: 16px;
       color: var(--accent);
-      font-weight: 700;
+      line-height: 1;
     }
-    .feat-icon.cyan {
-      background: var(--cyan-soft);
-      border-color: color-mix(in srgb, var(--cyan) 30%, transparent);
-      color: var(--cyan);
-    }
-    .feat-card h3 { font-size: 17px; line-height: 1.35; }
-    .feat-card p { font-size: 14px; color: var(--text-muted); }
-
-    /* Speed Comparison */
-    .speed-box {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 28px;
-    }
-    .bar-list { display: flex; flex-direction: column; gap: 18px; margin-top: 20px; }
-    .bar-row { display: grid; grid-template-columns: 220px 1fr 130px; align-items: center; gap: 16px; }
-    .bar-name { font-size: 14px; font-weight: 600; }
-    .bar-name small { display: block; font-size: 11.5px; color: var(--text-subtle); font-weight: 400; }
-    .bar-track {
-      height: 14px;
-      background: var(--bg-elev);
-      border-radius: 999px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      position: relative;
-    }
-    .bar-fill { height: 100%; border-radius: 999px; }
-    .bar-fill.suzuri { background: linear-gradient(90deg, var(--cyan), #2eb8e6); }
-    .bar-fill.skk { background: #64748b; }
-    .bar-fill.mozc { background: var(--gold); }
-    .bar-fill.llm { background: var(--accent); }
-    .bar-val {
+    .ver {
       font-family: var(--font-mono);
-      font-size: 13px;
-      text-align: right;
-      color: var(--text-muted);
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 500;
     }
-    .bar-val strong { color: var(--cyan); }
-    .speed-note {
-      margin-top: 18px;
-      font-size: 13px;
-      color: var(--text-subtle);
+    nav {
       display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      border-top: 1px solid var(--border);
-      padding-top: 14px;
-    }
-
-    /* Tabs & Tables */
-    .tab-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 18px;
-    }
-    .tab-btn {
-      padding: 8px 16px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: var(--bg-card);
-      color: var(--text-muted);
+      align-items: center;
+      gap: 18px;
       font-size: 13.5px;
-      font-weight: 600;
+    }
+    nav a { color: var(--muted); }
+    nav a:hover { color: var(--text); text-decoration: none; }
+    .theme-btn {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 5px;
+      padding: 3px 9px;
+      font-size: 12px;
       cursor: pointer;
       font-family: var(--font-sans);
     }
-    .tab-btn.active {
+    .theme-btn:hover { color: var(--text); border-color: var(--muted); }
+
+    main { padding: 48px 0 64px; }
+
+    .intro { margin-bottom: 44px; }
+    h1 {
+      font-size: clamp(24px, 3.6vw, 32px);
+      font-weight: 700;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+      margin-bottom: 14px;
+    }
+    .lead {
+      color: var(--muted);
+      margin-bottom: 20px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .btn {
+      display: inline-block;
+      padding: 8px 16px;
+      border-radius: 6px;
+      font-size: 13.5px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      color: var(--text);
+      background: var(--surface);
+    }
+    .btn:hover { text-decoration: none; border-color: var(--muted); }
+    .btn.primary {
       background: var(--text);
       color: var(--bg);
       border-color: var(--text);
     }
-    .tab-panel { display: none; }
-    .tab-panel.active { display: block; }
 
-    .table-wrap {
-      overflow-x: auto;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
+    .specs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      padding: 16px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
     }
+    .spec-k {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .spec-v {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    section { margin-top: 44px; }
+    h2 {
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 14px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    ul.clean {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    ul.clean li {
+      padding-left: 16px;
+      position: relative;
+      color: var(--muted);
+    }
+    ul.clean li::before {
+      content: "–";
+      position: absolute;
+      left: 0;
+      color: var(--accent);
+    }
+    ul.clean strong { color: var(--text); font-weight: 600; }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.88em;
+      background: var(--surface);
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: var(--text);
+    }
+
+    .table-wrap { overflow-x: auto; }
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 14px;
+      font-size: 13.5px;
     }
     th, td {
-      padding: 13px 16px;
+      padding: 9px 10px;
       border-bottom: 1px solid var(--border);
       text-align: left;
       white-space: nowrap;
     }
     th {
       font-size: 12px;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      color: var(--text-subtle);
-      background: var(--bg-elev);
-      font-family: var(--font-mono);
-    }
-    td.num, th.num { text-align: right; font-family: var(--font-mono); }
-    tr:last-child td { border-bottom: none; }
-    tr.highlight td { background: var(--cyan-soft); font-weight: 700; }
-    .delta { color: var(--cyan); font-weight: 700; }
-
-    /* Architecture Diagram */
-    .arch-grid {
-      display: grid;
-      grid-template-columns: 1.1fr 0.9fr;
-      gap: 24px;
-      align-items: stretch;
-    }
-    .arch-box {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 26px;
-    }
-    .arch-flow {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      margin-top: 14px;
-    }
-    .arch-node {
-      background: var(--bg-elev);
-      border: 1px solid var(--border-strong);
-      border-radius: 12px;
-      padding: 14px 16px;
-    }
-    .arch-node.accent { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
-    .arch-node.cyan { border-color: color-mix(in srgb, var(--cyan) 55%, transparent); }
-    .arch-node-title {
-      font-family: var(--font-mono);
-      font-size: 13.5px;
-      font-weight: 700;
-      margin-bottom: 4px;
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .arch-node-desc { font-size: 13px; color: var(--text-muted); }
-    .arch-arrow {
-      text-align: center;
-      font-family: var(--font-mono);
-      font-size: 12px;
-      color: var(--cyan);
-    }
-
-    /* Settings Preview Card */
-    .gui-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-      margin: 14px 0;
-    }
-    .gui-tab {
-      font-size: 11.5px;
-      padding: 4px 9px;
-      border-radius: 6px;
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      color: var(--text-muted);
-    }
-    .gui-tab.on {
-      background: var(--accent-soft);
-      border-color: var(--accent);
-      color: var(--text);
+      color: var(--muted);
       font-weight: 600;
     }
-    .gui-list {
-      list-style: none;
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      font-size: 13.5px;
-      color: var(--text-muted);
-    }
-    .gui-list li {
-      display: flex;
-      align-items: flex-start;
-      gap: 10px;
-      padding: 8px 10px;
-      background: var(--bg-elev);
-      border-radius: 8px;
-      border: 1px solid var(--border);
-    }
-    .gui-check {
-      color: var(--cyan);
+    th.num, td.num {
+      text-align: right;
       font-family: var(--font-mono);
-      font-weight: 700;
-      flex-shrink: 0;
+    }
+    tr.emph td { font-weight: 700; }
+    .note {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 10px;
     }
 
-    /* Code blocks */
-    .code-card {
-      background: var(--bg-code);
-      color: #e6eaf2;
-      border: 1px solid rgba(255, 255, 255, 0.10);
-      border-radius: 14px;
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .tab {
+      background: none;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 12px;
+      border-radius: 5px;
+      font-size: 13px;
+      cursor: pointer;
+      font-family: var(--font-sans);
+    }
+    .tab.active {
+      background: var(--text);
+      color: var(--bg);
+      border-color: var(--text);
+      font-weight: 600;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .codebox {
+      position: relative;
+      background: var(--code-bg);
+      color: var(--code-fg);
+      border-radius: 7px;
+      border: 1px solid var(--border);
       overflow: hidden;
     }
-    .code-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 10px 16px;
-      background: rgba(255, 255, 255, 0.04);
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      font-family: var(--font-mono);
-      font-size: 12.5px;
-      color: #9da4b2;
-    }
-    .copy-btn {
-      background: rgba(255, 255, 255, 0.07);
+    .copy {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: rgba(255, 255, 255, 0.08);
+      color: #d7dbe4;
       border: 1px solid rgba(255, 255, 255, 0.14);
-      color: #e6eaf2;
-      padding: 4px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-      font-size: 12px;
+      border-radius: 4px;
+      padding: 3px 8px;
+      font-size: 11.5px;
       font-family: var(--font-mono);
+      cursor: pointer;
     }
-    .copy-btn:hover { background: rgba(76, 212, 192, 0.2); border-color: #4cd4c0; }
+    .copy:hover { background: rgba(255, 255, 255, 0.16); }
     pre {
-      padding: 18px;
+      padding: 16px;
       overflow-x: auto;
       font-family: var(--font-mono);
-      font-size: 13px;
-      line-height: 1.6;
+      font-size: 12.5px;
+      line-height: 1.65;
     }
 
-    /* Footer */
     footer {
       border-top: 1px solid var(--border);
-      padding: 44px 0 56px;
-      margin-top: 40px;
-      font-size: 13.5px;
-      color: var(--text-muted);
+      padding: 24px 0 40px;
+      font-size: 12.5px;
+      color: var(--muted);
     }
-    .footer-grid {
+    .foot {
       display: flex;
-      flex-wrap: wrap;
       justify-content: space-between;
-      align-items: center;
-      gap: 20px;
+      flex-wrap: wrap;
+      gap: 12px;
     }
-    .footer-links {
+    .foot-links {
       display: flex;
       flex-wrap: wrap;
-      gap: 18px;
+      gap: 14px;
     }
-    .footer-links a:hover { color: var(--text); }
+    .foot-links a { color: var(--muted); }
+    .foot-links a:hover { color: var(--text); }
 
-    @media (max-width: 920px) {
-      .hero-grid, .arch-grid { grid-template-columns: 1fr; }
-      .metrics { grid-template-columns: repeat(2, 1fr); }
-      .bento { grid-template-columns: repeat(2, 1fr); }
-      .bar-row { grid-template-columns: 150px 1fr 100px; }
-      .nav-links { display: none; }
-    }
-    @media (max-width: 600px) {
-      .metrics, .bento { grid-template-columns: 1fr; }
-      .bar-row { grid-template-columns: 1fr; gap: 6px; }
-      .bar-val { text-align: left; }
+    @media (max-width: 640px) {
+      .specs { grid-template-columns: repeat(2, 1fr); }
     }
   </style>
 </head>
 <body>
-  <div class="bg-glow" aria-hidden="true"></div>
-
   <header>
-    <div class="container nav">
+    <div class="wrap topbar">
       <a class="brand" href="#">
-        <span class="hanko">硯</span>
+        <span class="mark">硯</span>
         <span>suzuri-ime</span>
-        <span class="brand-sub">v1.0.0</span>
+        <span class="ver">v1.0.0</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav>
         <a href="#features">特徴</a>
-        <a href="#speed">速度比較</a>
         <a href="#benchmarks">ベンチマーク</a>
-        <a href="#architecture">設計・設定 GUI</a>
-        <a href="#install">導入方法</a>
+        <a href="#install">導入</a>
+        <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
+        <button id="themeBtn" class="theme-btn" type="button">テーマ</button>
       </nav>
-      <div class="nav-actions">
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="テーマ切替">☀ 和紙</button>
-        <a class="icon-btn" href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub ↗</a>
-      </div>
     </div>
   </header>
 
-  <main>
-    <!-- Hero -->
-    <section class="hero">
-      <div class="container hero-grid">
+  <main class="wrap">
+    <div class="intro">
+      <h1>SKK 派生ハイブリッド＆通常 IME 両対応の<br />超低遅延 Fcitx5 日本語 IME</h1>
+      <p class="lead">
+        <strong>suzuri-ime（硯 IME）</strong>は、Pure-Rust（外部クレート依存ゼロ）で実装したニューラル文脈かな漢字変換エンジン <code>suzuri-skk</code> を常駐デーモンとして動作させる Linux（Wayland / X11）向け Fcitx5 アドオンです。
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="#install">導入方法</a>
+        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Release v1.0.0</a>
+      </div>
+      <div class="specs">
         <div>
-          <div class="pill">
-            <span class="pill-dot"></span>
-            Fcitx5 5.1+ · Pure-Rust · AVX2+FMA · Zero Crates
-          </div>
-          <h1>
-            思考より速く、<br />
-            <span class="serif-accent">文脈</span>を読む。
-          </h1>
-          <p class="hero-desc">
-            <strong>suzuri-ime（硯 IME）</strong>は、SKK の明快さと通常 IME の手軽さ、さらに <strong>Meltype 風の日英シームレス変換</strong>を <strong>p99 0.194 ms</strong> のニューラル文脈リランカーで統合した Linux (Wayland / X11) 向け Fcitx5 日本語インプットメソッドです。
-          </p>
-          <div class="hero-cta">
-            <a class="btn btn-primary" href="#install">今すぐ導入する</a>
-            <a class="btn btn-secondary" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Release v1.0.0</a>
-            <a class="btn btn-secondary" href="#benchmarks">公式ベンチマーク</a>
-          </div>
-          <div class="hero-badges">
-            <span>MIT License</span>
-            <span>NixOS Flake 同梱</span>
-            <span>Qt6 7タブ設定GUI</span>
-            <span>全27キー完全カスタム</span>
-          </div>
+          <div class="spec-k">p99 推論遅延</div>
+          <div class="spec-v">0.194 ms</div>
         </div>
-
-        <!-- Interactive Live Conversion Showcase -->
-        <div class="demo-shell" aria-label="ライブ変換デモ">
-          <div class="demo-titlebar">
-            <div class="dots"><i></i><i></i><i></i></div>
-            <span class="demo-titlebar-mid">suzuri-server v1.0.0 · SZSK0009</span>
-            <span id="demoModeBadge" style="color: var(--cyan);">あ [SKK派生]</span>
-          </div>
-          <div class="demo-scenarios" role="tablist">
-            <button class="scen-btn active" data-scen="ctx1" type="button">文脈: 撮る</button>
-            <button class="scen-btn" data-scen="ctx2" type="button">文脈: 取る</button>
-            <button class="scen-btn" data-scen="bi_jp" type="button">衝突: 負け</button>
-            <button class="scen-btn" data-scen="bi_en" type="button">衝突: make</button>
-            <button class="scen-btn" data-scen="typo" type="button">タイポ: Gihub</button>
-            <button class="scen-btn" data-scen="vocaloid" type="button">難読: 可不</button>
-          </div>
-          <div class="demo-stage">
-            <div class="editor-line" id="demoEditor"></div>
-            <div class="cand-popup" id="demoCands"></div>
-            <div class="demo-meta">
-              <div class="kbd-seq" id="demoKeys"></div>
-              <div class="demo-lat" id="demoLat"></div>
-            </div>
-          </div>
+        <div>
+          <div class="spec-k">AJIMEE-SKK Test</div>
+          <div class="spec-v">90.24%</div>
+        </div>
+        <div>
+          <div class="spec-k">収録辞書</div>
+          <div class="spec-v">181.7万＋5万英</div>
+        </div>
+        <div>
+          <div class="spec-k">外部 Rust 依存</div>
+          <div class="spec-v">0 crates</div>
         </div>
       </div>
+    </div>
 
-      <!-- Metrics Strip -->
-      <div class="container">
-        <div class="metrics">
-          <div class="metric-card">
-            <div class="metric-val cyan">0.194 ms</div>
-            <div class="metric-lbl">p99 推論レイテンシ</div>
-            <div class="metric-sub">240Hz 1フレーム (4.16ms) の 1/20 以下</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val accent">90.24%</div>
-            <div class="metric-lbl">AJIMEE-SKK Test Top-1</div>
-            <div class="metric-sub">公式封印テスト Top-3 98.80% / MRR 0.9439</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">181.7万語</div>
-            <div class="metric-lbl">日本語＋5万語英語辞書</div>
-            <div class="metric-sub">＋587.8万共起ペア＋Ruri-v3 意味ベクトル</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-val">0 crates</div>
-            <div class="metric-lbl">外部 Rust 依存ゼロ</div>
-            <div class="metric-sub">完全オフラインビルド・起動約 302 ms</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Features -->
     <section id="features">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-eyebrow">Features</div>
-          <h2>SKK の快感と、現代 IME の賢さを 1 つに。</h2>
-          <p class="sec-sub">送り仮名で迷わず、日英切替でも止まらず、あらゆるキーを自分の指に馴染ませられます。</p>
-        </div>
+      <h2>特徴</h2>
+      <ul class="clean">
+        <li><strong>2 つの入力モードを実行時切替（<code>Ctrl+Shift+M</code>）</strong>: 送りなし一括変換＋明示送り併用の <strong>SKK 派生ハイブリッド</strong> と、自動複数文節分割・後続文節リアルタイム再リランク対応の <strong>通常 IME モード</strong> を切り替えて使えます。</li>
+        <li><strong>日英シームレス変換（v10 統一 NN）</strong>: <code>▽</code> 変換中に日本語候補と 50,295 語英語辞書＋535 技術表記を同一モデルで評価。SymSpell 1-Edit タイポ補正（&lt;10 μs）と英語 Tab 前方一致補完にも対応します。</li>
+        <li><strong>普通の SKK と同等の応答速度</strong>: 推論 p99 <code>0.194 ms</code>、Unix ソケット IPC 往復込みで p50 <code>49.8 μs</code> / p99 <code>0.351 ms</code>。起動時間は約 <code>302 ms</code> です。</li>
+        <li><strong>詳細なカスタマイズと Qt6 設定 GUI（<code>suzuri-settings</code>）</strong>: Shift 単押しによる <code>suzuri ⇔ keyboard-jp</code> 双方向切替、全 27 アクションの <code>keymap.tsv</code> カスタム、自由候補選択キー、ユーザー辞書・カスタムローマ字編集を即時反映できます。</li>
+        <li><strong>オンライン学習・確定 Undo・再帰辞書登録</strong>: MRU と文脈付き訂正記憶を永続化（OFF 可）。<code>Ctrl+Backspace</code> で確定直後を取り消して誤学習も巻き戻せます。</li>
+      </ul>
+    </section>
 
-        <div class="bento">
-          <article class="feat-card">
-            <div class="feat-icon">▽</div>
-            <h3>SKK 派生 × 通常 IME の 2 モード</h3>
-            <p>既定の <strong>SKK 派生ハイブリッド</strong> は送り仮名込みでそのまま文脈一括変換（明示送り <code>▽と*る</code> も併用可）。<kbd>Ctrl+Shift+M</kbd> で複数文節対応の<strong>通常 IME モード</strong>へいつでも切替できます。</p>
-          </article>
-
-          <article class="feat-card">
-            <div class="feat-icon cyan">En</div>
-            <h3>Meltype 風・日英統一 v10 リランカー</h3>
-            <p>50,295 語の英語頻度辞書＋535 技術表記を日本語候補と<strong>同じ NN スコア空間</strong>で評価。<code>試合の+Make→負け</code> / <code>Makefileの+Make→make</code> を左文脈から自動判別（衝突ベンチ 92.94%）。</p>
-          </article>
-
-          <article class="feat-card">
-            <div class="feat-icon cyan">⚡</div>
-            <h3>1-Edit タイポ補正 &amp; Tab 前方補完</h3>
-            <p>外部依存ゼロの SymSpell 1-Edit インデックスにより、<code>Gihub→GitHub</code>・<code>Typscript→TypeScript</code>・<code>Pytohn→Python</code> を <strong>10 μs 未満</strong>で自動補正。オプトインで日本語/英語の Tab 補完にも対応。</p>
-          </article>
-
-          <article class="feat-card">
-            <div class="feat-icon">⇧</div>
-            <h3>Shift 単押し切替 &amp; 英数誤爆ゼロ</h3>
-            <p>Shift 単押しで Fcitx5 の <code>suzuri ⇔ keyboard-jp</code> を双方向トグル（左/右 Shift 指定可）。半角/全角英数切替キーは既定 OFF なので <code>Shift+L</code> (<code>Linux</code>/<code>LINE</code>) や <code>la</code> (<code>ぁ</code>) が誤爆しません。</p>
-          </article>
-
-          <article class="feat-card">
-            <div class="feat-icon">⌨</div>
-            <h3>全 27 アクション完全カスタムキーマップ</h3>
-            <p><code>~/.config/suzuri-ime/keymap.tsv</code> と Qt6 設定画面の<strong>キーキャプチャ</strong>で全操作を自在に再割り当て。候補選択キーも数字・ホームポジション・任意文字列から自由に設定できます。</p>
-          </article>
-
-          <article class="feat-card">
-            <div class="feat-icon">↺</div>
-            <h3>オンライン学習・確定 Undo・再帰辞書登録</h3>
-            <p>MRU と文脈付き訂正記憶を永続化（プライバシーモードで OFF 可）。<kbd>Ctrl+Backspace</kbd> で確定直後を取り消して誤学習も自動巻き戻し。<kbd>Ctrl+r</kbd> で変換しながらユーザー辞書へ再帰登録できます。</p>
-          </article>
-        </div>
+    <section>
+      <h2>変換例</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>種類</th>
+              <th>左文脈</th>
+              <th>入力</th>
+              <th>第 1 候補</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>左文脈リランク</td>
+              <td>美しい写真を / すべての責任を</td>
+              <td><code>▽とる</code></td>
+              <td><strong>撮る</strong> / <strong>取る</strong></td>
+            </tr>
+            <tr>
+              <td>日英衝突（v10）</td>
+              <td>今日の試合は完全に / Makefileを実行する</td>
+              <td><code>▽Make</code></td>
+              <td><strong>負け</strong> / <strong>make</strong></td>
+            </tr>
+            <tr>
+              <td>日英衝突（v10）</td>
+              <td>深い信頼と / 最新の生成</td>
+              <td><code>▽Ai</code></td>
+              <td><strong>愛</strong> / <strong>AI</strong></td>
+            </tr>
+            <tr>
+              <td>1-Edit タイポ補正</td>
+              <td>リポジトリを上げる / 型安全な言語の</td>
+              <td><code>▽Gihub</code> / <code>▽Typscript</code></td>
+              <td><strong>GitHub</strong> / <strong>TypeScript</strong></td>
+            </tr>
+            <tr>
+              <td>難読・固有名詞</td>
+              <td>音楽的同位体の</td>
+              <td><code>▽かふ</code></td>
+              <td><strong>可不</strong></td>
+            </tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
-    <!-- Speed Comparison -->
-    <section id="speed">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-eyebrow">Latency</div>
-          <h2>普通の SKK と同じ速度帯で、ニューラル文脈変換。</h2>
-          <p class="sec-sub">Mozc より 1 桁速く、CPU 動作の LLM 系 IME より 2〜3 桁速い応答速度を実現しています。</p>
-        </div>
-
-        <div class="speed-box">
-          <div class="bar-list">
-            <div class="bar-row">
-              <div class="bar-name">普通の SKK <small>辞書引きのみ（文脈なし / skkserv）</small></div>
-              <div class="bar-track"><div class="bar-fill skk" style="width: 3%;"></div></div>
-              <div class="bar-val">0.01〜0.5 ms</div>
-            </div>
-            <div class="bar-row">
-              <div class="bar-name">suzuri-ime v1.0.0 <small>181.7万語＋共起＋Ruri-v3＋v10 NN</small></div>
-              <div class="bar-track"><div class="bar-fill suzuri" style="width: 3.5%;"></div></div>
-              <div class="bar-val"><strong>0.04〜0.19 ms</strong></div>
-            </div>
-            <div class="bar-row">
-              <div class="bar-name">Mozc <small>形態素ラティス＋Viterbi（短文〜長文）</small></div>
-              <div class="bar-track"><div class="bar-fill mozc" style="width: 24%;"></div></div>
-              <div class="bar-val">0.5〜15 ms</div>
-            </div>
-            <div class="bar-row">
-              <div class="bar-name">LLM 系 IME（CPU） <small>小規模 Transformer 自己回帰デコード</small></div>
-              <div class="bar-track"><div class="bar-fill llm" style="width: 100%;"></div></div>
-              <div class="bar-val">20〜150 ms+</div>
-            </div>
-          </div>
-          <div class="speed-note">
-            <span>※ suzuri-ime は Unix ソケット IPC 往復を含めても p50 <strong>49.8 μs</strong> / p99 <strong>0.351 ms</strong>（240Hz = 4.16 ms の 1/10 以下）</span>
-            <span>測定環境: x86_64 Linux · CPU 1 スレッド AVX2+FMA</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Benchmarks -->
     <section id="benchmarks">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-eyebrow">Official v1.0.0 Benchmarks</div>
-          <h2>一般日本語も、ボカロ難読も、日英衝突も実測公開。</h2>
-          <p class="sec-sub">封印していた公式最終テストセット <code>ajimee_skk_test.jsonl</code> を含む全 6 ベンチマーク結果です。</p>
-        </div>
-
-        <div class="tab-bar" role="tablist">
-          <button class="tab-btn active" data-btab="all" type="button">全 6 ベンチマーク一覧</button>
-          <button class="tab-btn" data-btab="bilingual" type="button">日英衝突 (v9 → v10 比較)</button>
-          <button class="tab-btn" data-btab="phenom" type="button">AJIMEE-SKK Test 現象別内訳</button>
-        </div>
-
-        <div class="tab-panel active" id="btab-all">
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>ベンチマーク</th>
-                  <th class="num">問数</th>
-                  <th class="num">辞書 Oracle</th>
-                  <th class="num">Top-1</th>
-                  <th class="num">Top-3</th>
-                  <th class="num">p50</th>
-                  <th class="num">p99</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr class="highlight">
-                  <td>AJIMEE-SKK Test（公式最終テスト）</td>
-                  <td class="num">748</td>
-                  <td class="num">99.73%</td>
-                  <td class="num">90.24%</td>
-                  <td class="num">98.80%</td>
-                  <td class="num">39.1 μs</td>
-                  <td class="num">0.194 ms</td>
-                </tr>
-                <tr>
-                  <td>AJIMEE-SKK Dev（現代日本語）</td>
-                  <td class="num">1,652</td>
-                  <td class="num">99.27%</td>
-                  <td class="num">88.50%</td>
-                  <td class="num">98.06%</td>
-                  <td class="num">29.7 μs</td>
-                  <td class="num">0.114 ms</td>
-                </tr>
-                <tr>
-                  <td>AJIMEE-SKK Legacy v1（一般日本語）</td>
-                  <td class="num">1,172</td>
-                  <td class="num">99.40%</td>
-                  <td class="num">88.57%</td>
-                  <td class="num">97.87%</td>
-                  <td class="num">29.2 μs</td>
-                  <td class="num">0.129 ms</td>
-                </tr>
-                <tr>
-                  <td>Modern Proper v1（最新語・固有名詞・VTuber）</td>
-                  <td class="num">60</td>
-                  <td class="num">100.00%</td>
-                  <td class="num">96.67%</td>
-                  <td class="num">100.00%</td>
-                  <td class="num">17.2 μs</td>
-                  <td class="num">0.030 ms</td>
-                </tr>
-                <tr>
-                  <td>Broad Subculture v1（ボカロ・東方・ソシャゲ・当て字）</td>
-                  <td class="num">100</td>
-                  <td class="num">99.00%</td>
-                  <td class="num">97.00%</td>
-                  <td class="num">99.00%</td>
-                  <td class="num">19.0 μs</td>
-                  <td class="num">0.180 ms</td>
-                </tr>
-                <tr>
-                  <td>Bilingual Collision v1（日英衝突＋1-Edit タイポ）</td>
-                  <td class="num">170</td>
-                  <td class="num">—</td>
-                  <td class="num">92.94%</td>
-                  <td class="num">97.06%</td>
-                  <td class="num">25.3 μs</td>
-                  <td class="num">0.083 ms</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="tab-panel" id="btab-bilingual">
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>日英カテゴリ（ホールドアウト 170 問）</th>
-                  <th class="num">問数</th>
-                  <th class="num">v9 Top-1</th>
-                  <th class="num">v10 Top-1</th>
-                  <th class="num">改善幅</th>
-                  <th class="num">v10 Top-3</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>broken_romaji_en（GitHub, TypeScript, NixOS 等）</td>
-                  <td class="num">20</td>
-                  <td class="num">85.00%</td>
-                  <td class="num">100.00%</td>
-                  <td class="num delta">+15.00pt</td>
-                  <td class="num">100.00%</td>
-                </tr>
-                <tr>
-                  <td>collision_en_wins（英語文脈の make, AI, Go, Node 等）</td>
-                  <td class="num">70</td>
-                  <td class="num">54.29%</td>
-                  <td class="num">100.00%</td>
-                  <td class="num delta">+45.71pt</td>
-                  <td class="num">100.00%</td>
-                </tr>
-                <tr>
-                  <td>typo_en（1文字タイポ Gihub, Pytohn, Recieve 等）</td>
-                  <td class="num">15</td>
-                  <td class="num">80.00%</td>
-                  <td class="num">100.00%</td>
-                  <td class="num delta">+20.00pt</td>
-                  <td class="num">100.00%</td>
-                </tr>
-                <tr>
-                  <td>collision_jp_wins（日本語文脈の 負け, 愛, 語, 竹 等）</td>
-                  <td class="num">65</td>
-                  <td class="num">66.15%</td>
-                  <td class="num">81.54%</td>
-                  <td class="num delta">+15.39pt</td>
-                  <td class="num">92.31%</td>
-                </tr>
-                <tr class="highlight">
-                  <td>全体（p50 25.3 μs / p99 0.083 ms）</td>
-                  <td class="num">170</td>
-                  <td class="num">64.71%</td>
-                  <td class="num">92.94%</td>
-                  <td class="num delta">+28.23pt</td>
-                  <td class="num">97.06%</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="tab-panel" id="btab-phenom">
-          <div class="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>AJIMEE-SKK Test 現象カテゴリ</th>
-                  <th class="num">問数</th>
-                  <th class="num">Oracle</th>
-                  <th class="num">Top-1</th>
-                  <th class="num">Top-3</th>
-                  <th class="num">MRR</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr><td>kanji_noun（漢字名詞）</td><td class="num">371</td><td class="num">99.46%</td><td class="num">88.68%</td><td class="num">98.65%</td><td class="num">0.9349</td></tr>
-                <tr><td>single_kanji（単漢字）</td><td class="num">155</td><td class="num">100.00%</td><td class="num">88.39%</td><td class="num">98.06%</td><td class="num">0.9324</td></tr>
-                <tr><td>okuri_verb_adj（送りあり動詞・形容詞）</td><td class="num">110</td><td class="num">100.00%</td><td class="num">90.91%</td><td class="num">99.09%</td><td class="num">0.9473</td></tr>
-                <tr><td>katakana（カタカナ語）</td><td class="num">74</td><td class="num">100.00%</td><td class="num">95.95%</td><td class="num">100.00%</td><td class="num">0.9797</td></tr>
-                <tr><td>proper_noun（固有名詞）</td><td class="num">20</td><td class="num">100.00%</td><td class="num">100.00%</td><td class="num">100.00%</td><td class="num">1.0000</td></tr>
-                <tr><td>kanji_other / kanji_verb_stem</td><td class="num">18</td><td class="num">100.00%</td><td class="num">100.00%</td><td class="num">100.00%</td><td class="num">1.0000</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
+      <h2>ベンチマーク（v1.0.0）</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>データセット</th>
+              <th class="num">問数</th>
+              <th class="num">Oracle</th>
+              <th class="num">Top-1</th>
+              <th class="num">Top-3</th>
+              <th class="num">p50</th>
+              <th class="num">p99</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="emph">
+              <td>AJIMEE-SKK Test（最終テスト）</td>
+              <td class="num">748</td>
+              <td class="num">99.73%</td>
+              <td class="num">90.24%</td>
+              <td class="num">98.80%</td>
+              <td class="num">39.1 μs</td>
+              <td class="num">0.194 ms</td>
+            </tr>
+            <tr>
+              <td>AJIMEE-SKK Dev</td>
+              <td class="num">1,652</td>
+              <td class="num">99.27%</td>
+              <td class="num">88.50%</td>
+              <td class="num">98.06%</td>
+              <td class="num">29.7 μs</td>
+              <td class="num">0.114 ms</td>
+            </tr>
+            <tr>
+              <td>AJIMEE-SKK Legacy v1</td>
+              <td class="num">1,172</td>
+              <td class="num">99.40%</td>
+              <td class="num">88.57%</td>
+              <td class="num">97.87%</td>
+              <td class="num">29.2 μs</td>
+              <td class="num">0.129 ms</td>
+            </tr>
+            <tr>
+              <td>Modern Proper v1（最新語・固有名詞）</td>
+              <td class="num">60</td>
+              <td class="num">100.00%</td>
+              <td class="num">96.67%</td>
+              <td class="num">100.00%</td>
+              <td class="num">17.2 μs</td>
+              <td class="num">0.030 ms</td>
+            </tr>
+            <tr>
+              <td>Broad Subculture v1（ボカロ・難読）</td>
+              <td class="num">100</td>
+              <td class="num">99.00%</td>
+              <td class="num">97.00%</td>
+              <td class="num">99.00%</td>
+              <td class="num">19.0 μs</td>
+              <td class="num">0.180 ms</td>
+            </tr>
+            <tr>
+              <td>Bilingual Collision v1（日英衝突＋タイポ）</td>
+              <td class="num">170</td>
+              <td class="num">—</td>
+              <td class="num">92.94%</td>
+              <td class="num">97.06%</td>
+              <td class="num">25.3 μs</td>
+              <td class="num">0.083 ms</td>
+            </tr>
+          </tbody>
+        </table>
       </div>
+      <p class="note">
+        計測条件: x86_64 Linux・CPU 1 スレッド（AVX2+FMA）・<code>skk_reranker_v10.szsk</code> + <code>merged_v8_modern.szdk</code> + <code>colloc_v4.szcl</code> + <code>sem_ruri_v1.szsm</code> + <code>english_v1.tsv</code>。
+      </p>
     </section>
 
-    <!-- Architecture & Settings GUI -->
-    <section id="architecture">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-eyebrow">Architecture &amp; GUI</div>
-          <h2>デーモン分離設計と、限界まで弄れる Qt6 設定アプリ。</h2>
-          <p class="sec-sub">Fcitx5 本体を再起動せずに辞書・キーマップ・設定を即時反映できます。</p>
-        </div>
-
-        <div class="arch-grid">
-          <div class="arch-box">
-            <h3>プロセス分離アーキテクチャ</h3>
-            <div class="arch-flow">
-              <div class="arch-node">
-                <div class="arch-node-title"><span>Wayland / X11 アプリ + Fcitx5 5.1+</span><span>C++20</span></div>
-                <div class="arch-node-desc">薄型アドオン <code>fcitx5-suzuri.so</code> が SurroundingText 左文脈取得・候補 UI・双方向 Shift タップ監視を担当。</div>
-              </div>
-              <div class="arch-arrow">▼ Unix Domain Socket ($XDG_RUNTIME_DIR/suzuri-ime.sock · p50 ~50 μs) ▲</div>
-              <div class="arch-node accent">
-                <div class="arch-node-title"><span>suzuri-server (常駐デーモン)</span><span>Pure Rust · 0 crates</span></div>
-                <div class="arch-node-desc"><code>suzuri-ime-core</code>（状態機械・27アクション KeyMap・文節分割・日英補完）＋ <code>suzuri-skk</code>（v10 FiLM 8-Slot NN・181.7万語・5万語英語・SymSpell）を約 302 ms でメモリ展開。</div>
-              </div>
-              <div class="arch-arrow">▲ 設定ライブ反映 / 辞書・キーマップ再読込 / 試し打ち RPC ▼</div>
-              <div class="arch-node cyan">
-                <div class="arch-node-title"><span>suzuri-settings</span><span>Qt6 Native GUI</span></div>
-                <div class="arch-node-desc">保存と同時に <code>suzuri-server</code> と Fcitx5 へ即時反映。クラッシュ分離により安心運用。</div>
-              </div>
-            </div>
-          </div>
-
-          <div class="arch-box">
-            <h3>Qt6 設定アプリ（7 タブ構成）</h3>
-            <div class="gui-tabs">
-              <span class="gui-tab on">基本・トリガー</span>
-              <span class="gui-tab on">キー設定</span>
-              <span class="gui-tab">日英・記号・補完</span>
-              <span class="gui-tab">表示・学習・接続</span>
-              <span class="gui-tab">ユーザー辞書</span>
-              <span class="gui-tab">カスタムローマ字</span>
-              <span class="gui-tab">履歴・テスト</span>
-            </div>
-            <ul class="gui-list">
-              <li><span class="gui-check">✓</span><span><strong>Shift 単押し設定</strong>: <code>suzuri ⇔ keyboard-jp</code> / <code>あ ⇔ A</code> / <code>SKK ⇔ 通常</code> と左右 Shift 選択</span></li>
-              <li><span class="gui-check">✓</span><span><strong>英数モード切替 ON/OFF</strong>: 日英変換と干渉しない既定 OFF（1クリックで切替）</span></li>
-              <li><span class="gui-check">✓</span><span><strong>キーキャプチャダイアログ</strong>: 実際にキーを押して全 27 アクションを置換・追加・無効化（プリセット 4 種付き）</span></li>
-              <li><span class="gui-check">✓</span><span><strong>候補選択キー自由指定</strong>: 数字・ホームポジション <code>asdfjkl</code>・任意文字列（<code>aoeuidhtn</code> 等）</span></li>
-              <li><span class="gui-check">✓</span><span><strong>学習重み・プライバシーモード</strong>: MRU / 訂正記憶重みの微調整・履歴学習 OFF・ライブ試し打ち</span></li>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Install -->
     <section id="install">
-      <div class="container">
-        <div class="sec-head">
-          <div class="sec-eyebrow">Quickstart</div>
-          <h2>数分で導入。辞書・モデルも自動取得。</h2>
-          <p class="sec-sub">NixOS なら Flake モジュールで完全自動。Arch / Ubuntu など一般の Linux でもソースから簡単にビルドできます。</p>
-        </div>
+      <h2>導入方法</h2>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="nixos" type="button">NixOS Flake</button>
+        <button class="tab" data-tab="linux" type="button">非 NixOS Linux</button>
+      </div>
 
-        <div class="tab-bar" role="tablist">
-          <button class="tab-btn active" data-itab="nixos" type="button">NixOS Flake（推奨）</button>
-          <button class="tab-btn" data-itab="linux" type="button">非 NixOS Linux（ソースビルド）</button>
-          <button class="tab-btn" data-itab="live" type="button">今すぐライブ試用</button>
-        </div>
-
-        <div class="tab-panel active" id="itab-nixos">
-          <div class="code-card">
-            <div class="code-head">
-              <span>flake.nix &amp; configuration.nix（データバンドル v1.0.0 を自動取得・hazkey 並存可）</span>
-              <button class="copy-btn" data-copy="code-nixos" type="button">Copy</button>
-            </div>
-            <pre id="code-nixos"># flake.nix
+      <div class="panel active" id="panel-nixos">
+        <div class="codebox">
+          <button class="copy" data-copy="c-nixos" type="button">Copy</button>
+          <pre id="c-nixos"># flake.nix
 inputs.suzuri-ime = {
   url = "github:code-onigiri/suzuri-ime";
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
-# configuration.nix / modules/japanese.nix
+# configuration.nix（辞書・モデル v1.0.0 は自動取得されます）
 { inputs, ... }: {
   imports = [ inputs.suzuri-ime.nixosModules.suzuri ];
 
@@ -1204,235 +539,83 @@ inputs.suzuri-ime = {
   services.suzuri = {
     enable = true;
     defaultStyle = "skk_hybrid"; # or "standard"
-    enableSettings = true;       # Qt6 suzuri-settings GUI
+    enableSettings = true;
   };
 }</pre>
-          </div>
         </div>
+      </div>
 
-        <div class="tab-panel" id="itab-linux">
-          <div class="code-card">
-            <div class="code-head">
-              <span>Ubuntu / Arch / Fedora（Rust + CMake + Fcitx5 + Qt6）</span>
-              <button class="copy-btn" data-copy="code-linux" type="button">Copy</button>
-            </div>
-            <pre id="code-linux"># 1. 辞書・v10 モデルデータ（約 177 MB）を取得
+      <div class="panel" id="panel-linux">
+        <div class="codebox">
+          <button class="copy" data-copy="c-linux" type="button">Copy</button>
+          <pre id="c-linux"># 1. 辞書・モデル（約 177 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
 curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.0.0/suzuri-data-v1.0.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
-# 2. Pure-Rust デーモンをビルド（外部クレート依存ゼロ）
+# 2. デーモン・Fcitx5 アドオン・Qt6 設定 GUI をビルド
 git clone https://github.com/code-onigiri/suzuri-ime.git && cd suzuri-ime
 RUSTFLAGS="-C target-cpu=native" cargo build --release
 sudo install -Dm755 target/release/suzuri-server /usr/local/bin/suzuri-server
 
-# 3. Fcitx5 アドオン &amp; Qt6 設定アプリをビルド
 cmake -S fcitx5-suzuri -B fcitx5-suzuri/build -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build fcitx5-suzuri/build -j &amp;&amp; sudo cmake --install fcitx5-suzuri/build
 
 cmake -S suzuri-settings -B suzuri-settings/build -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build suzuri-settings/build -j &amp;&amp; sudo cmake --install suzuri-settings/build</pre>
-          </div>
-        </div>
-
-        <div class="tab-panel" id="itab-live">
-          <div class="code-card">
-            <div class="code-head">
-              <span>nixos-rebuild 不要で即座に試し打ち</span>
-              <button class="copy-btn" data-copy="code-live" type="button">Copy</button>
-            </div>
-            <pre id="code-live">git clone https://github.com/code-onigiri/suzuri-ime.git
-cd suzuri-ime
-./scripts/try_live_fcitx5.sh
-fcitx5-configtool   # 入力メソッドに「Suzuri」を追加</pre>
-          </div>
         </div>
       </div>
     </section>
   </main>
 
   <footer>
-    <div class="container footer-grid">
-      <div>
-        <strong style="color: var(--text);">suzuri-ime（硯 IME）v1.0.0</strong>
-        <div style="font-size: 12.5px; margin-top: 4px;">
-          Source code licensed under MIT · Prebuilt data attributions in NOTICE.
-        </div>
-      </div>
-      <div class="footer-links">
+    <div class="wrap foot">
+      <span>suzuri-ime v1.0.0 · MIT License</span>
+      <div class="foot-links">
         <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Releases (v1.0.0)</a>
-        <a href="https://github.com/code-onigiri/AJIMEE-SKK" target="_blank" rel="noopener">AJIMEE-SKK Benchmark</a>
+        <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/code-onigiri/AJIMEE-SKK" target="_blank" rel="noopener">AJIMEE-SKK</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>
-        <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/LICENSE" target="_blank" rel="noopener">MIT License</a>
       </div>
     </div>
   </footer>
 
   <script>
-    // Theme toggle (Sumi Dark <-> Washi Light)
-    const htmlEl = document.documentElement;
-    const themeBtn = document.getElementById("themeToggle");
-    function setTheme(t) {
-      htmlEl.setAttribute("data-theme", t);
-      themeBtn.textContent = t === "dark" ? "☀ 和紙" : "☾ 墨";
+    const root = document.documentElement;
+    const btn = document.getElementById("themeBtn");
+    const prefersDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
+    function applyTheme(t) {
+      root.setAttribute("data-theme", t);
+      btn.textContent = t === "dark" ? "ライト" : "ダーク";
       try { localStorage.setItem("suzuri-theme", t); } catch {}
     }
     try {
       const saved = localStorage.getItem("suzuri-theme");
-      if (saved === "light" || saved === "dark") setTheme(saved);
-    } catch {}
-    themeBtn.addEventListener("click", () => {
-      setTheme(htmlEl.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      applyTheme(saved === "light" || saved === "dark" ? saved : (prefersDark() ? "dark" : "light"));
+    } catch {
+      applyTheme(prefersDark() ? "dark" : "light");
+    }
+    btn.addEventListener("click", () => {
+      applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
     });
 
-    // Interactive Hero Conversion Demo
-    const SCENARIOS = {
-      ctx1: {
-        mode: "あ [SKK派生]",
-        ctx: "美しい写真を",
-        preedit: "▼撮る",
-        cands: [
-          { s: "撮る", a: "写真を-" },
-          { s: "取る", a: "基本" },
-          { s: "録る", a: "DVDを-" },
-          { s: "採る", a: "案を-" },
-        ],
-        keys: ["Shift+T", "o", "r", "u", "Space"],
-        lat: "v10 NN: 112 μs (0.112 ms)",
-      },
-      ctx2: {
-        mode: "あ [SKK派生]",
-        ctx: "すべての責任を",
-        preedit: "▼取る",
-        cands: [
-          { s: "取る", a: "責任を-" },
-          { s: "撮る", a: "写真を-" },
-          { s: "採る", a: "案を-" },
-          { s: "獲る", a: "獲物を-" },
-        ],
-        keys: ["Shift+T", "o", "r", "u", "Space"],
-        lat: "v10 NN: 98 μs (0.098 ms)",
-      },
-      bi_jp: {
-        mode: "あ [日英統一 v10]",
-        ctx: "今日の試合は完全に",
-        preedit: "▼負け",
-        cands: [
-          { s: "負け", a: "日本語文脈優先" },
-          { s: "make", a: "[英語]" },
-          { s: "敗け", a: "辞書" },
-          { s: "Make", a: "[英語]" },
-        ],
-        keys: ["Shift+M", "a", "k", "e", "Space"],
-        lat: "v10 Bilingual: 142 μs (0.142 ms)",
-      },
-      bi_en: {
-        mode: "あ [日英統一 v10]",
-        ctx: "Makefileを実行する",
-        preedit: "▼make",
-        cands: [
-          { s: "make", a: "[英語] コマンド文脈" },
-          { s: "Make", a: "[英語]" },
-          { s: "負け", a: "辞書" },
-        ],
-        keys: ["Shift+M", "a", "k", "e", "Space"],
-        lat: "v10 Bilingual: 114 μs (0.114 ms)",
-      },
-      typo: {
-        mode: "あ [SymSpell 1-Edit]",
-        ctx: "リポジトリを上げる",
-        preedit: "▼GitHub",
-        cands: [
-          { s: "GitHub", a: "[英/補正] Gihub → GitHub" },
-          { s: "Gihub", a: "[英字] 入力そのまま" },
-          { s: "gihub", a: "[英字]" },
-        ],
-        keys: ["Shift+G", "i", "h", "u", "b", "Space"],
-        lat: "SymSpell + v10: 64 μs (0.064 ms)",
-      },
-      vocaloid: {
-        mode: "あ [サブカル・難読]",
-        ctx: "音楽的同位体の",
-        preedit: "▼可不",
-        cands: [
-          { s: "可不", a: "[ボカロ・難読] 共起ブースト" },
-          { s: "可否", a: "辞書" },
-          { s: "下付", a: "辞書" },
-        ],
-        keys: ["Shift+K", "a", "f", "u", "Space"],
-        lat: "v10 + colloc_v4: 32 μs (0.032 ms)",
-      },
-    };
-
-    const scenKeys = Object.keys(SCENARIOS);
-    let currentScen = "ctx1";
-    let autoTimer = null;
-
-    function renderScenario(key) {
-      currentScen = key;
-      const sc = SCENARIOS[key];
-      document.getElementById("demoModeBadge").textContent = sc.mode;
-      document.getElementById("demoEditor").innerHTML =
-        `<span class="ctx-text">${sc.ctx}</span><span class="preedit-hi">${sc.preedit}</span><span class="caret"></span>`;
-      document.getElementById("demoCands").innerHTML = sc.cands
-        .map(
-          (c, i) =>
-            `<div class="cand-row${i === 0 ? " selected" : ""}">` +
-            `<div class="cand-left"><span class="cand-num">${i + 1}.</span><span class="cand-surf">${c.s}</span></div>` +
-            `<span class="cand-ann">${c.a}</span></div>`
-        )
-        .join("");
-      document.getElementById("demoKeys").innerHTML =
-        `入力: ` + sc.keys.map((k) => `<kbd>${k}</kbd>`).join("");
-      document.getElementById("demoLat").textContent = sc.lat;
-
-      document.querySelectorAll(".scen-btn").forEach((b) => {
-        b.classList.toggle("active", b.dataset.scen === key);
-      });
-    }
-
-    document.querySelectorAll(".scen-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        clearInterval(autoTimer);
-        renderScenario(btn.dataset.scen);
+    document.querySelectorAll(".tab").forEach((t) => {
+      t.addEventListener("click", () => {
+        const key = t.dataset.tab;
+        document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
+        document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `panel-${key}`));
       });
     });
 
-    renderScenario("ctx1");
-    autoTimer = setInterval(() => {
-      const next = scenKeys[(scenKeys.indexOf(currentScen) + 1) % scenKeys.length];
-      renderScenario(next);
-    }, 4500);
-
-    // Tab switching (Benchmarks & Install)
-    function wireTabs(attr, prefix) {
-      document.querySelectorAll(`[data-${attr}]`).forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const val = btn.getAttribute(`data-${attr}`);
-          document.querySelectorAll(`[data-${attr}]`).forEach((b) => {
-            b.classList.toggle("active", b === btn);
-          });
-          document.querySelectorAll(`[id^="${prefix}-"]`).forEach((p) => {
-            p.classList.toggle("active", p.id === `${prefix}-${val}`);
-          });
-        });
-      });
-    }
-    wireTabs("btab", "btab");
-    wireTabs("itab", "itab");
-
-    // Copy buttons
-    document.querySelectorAll(".copy-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const pre = document.getElementById(btn.dataset.copy);
-        if (!pre) return;
+    document.querySelectorAll(".copy").forEach((b) => {
+      b.addEventListener("click", async () => {
+        const el = document.getElementById(b.dataset.copy);
+        if (!el) return;
         try {
-          await navigator.clipboard.writeText(pre.textContent);
-          const orig = btn.textContent;
-          btn.textContent = "Copied!";
-          setTimeout(() => { btn.textContent = orig; }, 1600);
+          await navigator.clipboard.writeText(el.textContent);
+          b.textContent = "Copied";
+          setTimeout(() => { b.textContent = "Copy"; }, 1400);
         } catch {}
       });
     });
