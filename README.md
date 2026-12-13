@@ -228,7 +228,7 @@ sudo cmake --install suzuri-settings/build
 | 入力スタイル切替（SKK ⇔ 通常） | `Ctrl+Shift+M` | 共通 |
 | ひらがなモードへ復帰 | `Ctrl+j`, `Henkan`, `Hiragana_Katakana` | 共通 |
 | かな ⇔ カタカナ切替（`▽` 中はカナ確定） | `q` | SKK |
-| 半角英数 (`A`) / 全角英数 (`Ａ`) | `l`, `Eisu_toggle` / `L` | SKK |
+| 半角英数 (`A`) / 全角英数 (`Ａ`) | 既定 OFF（基本タブで ON 可：`Eisu_toggle` 等） | 日英変換 (`Shift+L` 等) と干渉しない既定 |
 | Abbrev モード（`/ai` → `AI`） | `/` | SKK |
 | Sticky Shift（`▽` 開始 / 明示送り） | `;` | SKK（2 回押しで `;` 入力） |
 | 変換開始 | `Space`, `Henkan` | 共通 |
@@ -295,8 +295,8 @@ undo_commit	Ctrl+Backspace,Ctrl+/
 | `toggle_style` | 入力スタイル切替（SKK ⇔ 通常） | `Ctrl+Shift+M` |
 | `to_hiragana_mode` | ひらがなモード復帰 | `Ctrl+j,Henkan,Hiragana_Katakana` |
 | `toggle_katakana` | かな ⇔ カタカナ切替 | `q` |
-| `mode_latin` | 半角英数モード (`A`) | `l,Eisu_toggle` |
-| `mode_fullwidth_latin` | 全角英数モード (`Ａ`) | `L` |
+| `mode_latin` | 半角英数モード (`A`)（基本タブ ON 時） | `Eisu_toggle` |
+| `mode_fullwidth_latin` | 全角英数モード (`Ａ`)（基本タブ ON 時） | *(既定無効)* |
 | `start_abbrev` | Abbrev モード開始 | `/` |
 | `sticky_shift` | Sticky Shift（`▽` 開始 / 送り） | `;` |
 | `convert` | 変換開始 | `Space,Henkan` |

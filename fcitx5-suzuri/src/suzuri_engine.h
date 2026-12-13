@@ -55,6 +55,9 @@ FCITX_CONFIGURATION(
         this, "SpaceCyclesToRegister", "Enter User-Dict Registration Past Last Candidate", true};
     fcitx::Option<bool> resetModeOnFocusIn{this, "ResetModeOnFocusIn",
                                            "Reset Mode on Window Focus Switch", false};
+    fcitx::Option<bool> enableLatinModeSwitch{
+        this, "EnableLatinModeSwitch",
+        "Enable Half/Fullwidth Latin Mode Switch Keys (OFF recommended for Bilingual)", false};
 
     // Bilingual, Script & Symbols
     fcitx::Option<bool> enableBilingualShift{

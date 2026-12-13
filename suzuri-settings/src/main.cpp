@@ -138,8 +138,8 @@ constexpr ActionMeta kActions[] = {
     {"toggle_style", "入力スタイル切替 (SKK派生 ⇔ 通常IME)", "Ctrl+Shift+M"},
     {"to_hiragana_mode", "ひらがなモードへ復帰", "Ctrl+j,Henkan,Hiragana_Katakana"},
     {"toggle_katakana", "カタカナ切替 / ▽カナ確定", "q"},
-    {"mode_latin", "半角英数モードへ切替", "l,Eisu_toggle"},
-    {"mode_fullwidth_latin", "全角英数モードへ切替", "L"},
+    {"mode_latin", "半角英数モードへ切替 (基本タブでON時のみ)", "Eisu_toggle"},
+    {"mode_fullwidth_latin", "全角英数モードへ切替 (基本タブでON時のみ)", ""},
     {"start_abbrev", "Abbrev モード開始 (英字辞書変換)", "/"},
     {"sticky_shift", "Sticky Shift (▽開始 / 送り開始)", ";"},
     {"convert", "変換開始", "Space,Henkan"},
@@ -372,6 +372,15 @@ private:
         resetOnFocusCheck_ =
             new QCheckBox("ウィンドウ切替（フォーカス移動）時に初期モードへ自動リセットする", modeBox);
         mForm->addRow("", resetOnFocusCheck_);
+
+        enableLatinSwitchCheck_ = new QCheckBox(
+            "半角英数 (A) / 全角英数 (Ａ) モード切替キーを有効にする（日英変換を使う場合は OFF 推奨）",
+            modeBox);
+        enableLatinSwitchCheck_->setChecked(false);
+        enableLatinSwitchCheck_->setToolTip(
+            "OFF の場合、l / L / 英数キーで誤って A・Ａ モードに入らず、"
+            "Shift+L (Linux/LINE/LLM) や la/ltu (ぁ/っ) をそのまま入力できます。");
+        mForm->addRow("", enableLatinSwitchCheck_);
         vbox->addWidget(modeBox);
 
         auto *shiftBox = new QGroupBox("Shift キー・変換トリガーの詳細設定", w);
@@ -452,13 +461,16 @@ private:
 
         auto *presetRow = new QHBoxLayout();
         presetRow->addWidget(new QLabel("キーマップ プリセット:", w));
-        auto *pSkk = new QPushButton("SKK 標準", w);
+        auto *pSkk = new QPushButton("日英ハイブリッド標準", w);
+        auto *pSkkClassic = new QPushButton("SKK クラシック (l/L あり)", w);
         auto *pEmacs = new QPushButton("Emacs / Ctrl 寄り", w);
         auto *pMozc = new QPushButton("Mozc / 通常IME 寄り", w);
         connect(pSkk, &QPushButton::clicked, this, [this]() { applyKeymapPreset("skk"); });
+        connect(pSkkClassic, &QPushButton::clicked, this, [this]() { applyKeymapPreset("skk_classic"); });
         connect(pEmacs, &QPushButton::clicked, this, [this]() { applyKeymapPreset("emacs"); });
         connect(pMozc, &QPushButton::clicked, this, [this]() { applyKeymapPreset("mozc"); });
         presetRow->addWidget(pSkk);
+        presetRow->addWidget(pSkkClassic);
         presetRow->addWidget(pEmacs);
         presetRow->addWidget(pMozc);
         presetRow->addStretch();
@@ -831,7 +843,11 @@ private:
                 }
             }
         };
-        if (preset == "emacs") {
+        if (preset == "skk_classic") {
+            setAction("mode_latin", "l,Eisu_toggle");
+            setAction("mode_fullwidth_latin", "L");
+            enableLatinSwitchCheck_->setChecked(true);
+        } else if (preset == "emacs") {
             setAction("next_candidate", "Space,Ctrl+n,Down,Tab");
             setAction("prev_candidate", "Ctrl+p,Up,Shift+Tab,x");
             setAction("commit", "Ctrl+j,Ctrl+m,Return");
@@ -858,12 +874,18 @@ private:
         if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return;
         QTextStream in(&f);
         while (!in.atEnd()) {
-            QString line = in.readLine().trimmed();
-            if (line.isEmpty() || line.startsWith('#')) continue;
-            auto parts = line.split('\t');
-            if (parts.size() >= 2) {
-                QString id = parts[0].trimmed();
-                QString keys = parts[1].trimmed();
+            // Do NOT trim trailing '\t' — an empty right-hand side (`action\t`) means disabled!
+            QString rawLine = in.readLine();
+            while (rawLine.endsWith('\r') || rawLine.endsWith('\n')) rawLine.chop(1);
+            QString trimmed = rawLine.trimmed();
+            if (trimmed.isEmpty() || trimmed.startsWith('#')) continue;
+            int tabPos = rawLine.indexOf('\t');
+            if (tabPos > 0) {
+                QString id = rawLine.left(tabPos).trimmed();
+                QString keys = rawLine.mid(tabPos + 1).trimmed();
+                if (keys == "-" || keys.compare("none", Qt::CaseInsensitive) == 0) {
+                    keys.clear();
+                }
                 for (int r = 0; r < kmTable_->rowCount(); ++r) {
                     if (kmTable_->item(r, 2)->text() == id) {
                         kmTable_->item(r, 1)->setText(keys);
@@ -932,6 +954,7 @@ private:
         enterNewlineCheck_->setChecked(false);
         spaceRegCheck_->setChecked(true);
         resetOnFocusCheck_->setChecked(false);
+        enableLatinSwitchCheck_->setChecked(false);
         bilingualCheck_->setChecked(true);
         setComboByData(bilingualCaseCombo_, "PreserveTyped");
         fallbackEnCheck_->setChecked(true);
@@ -973,6 +996,7 @@ private:
         enterNewlineCheck_->setChecked(getBool("EnterSendsNewline", false));
         spaceRegCheck_->setChecked(getBool("SpaceCyclesToRegister", true));
         resetOnFocusCheck_->setChecked(getBool("ResetModeOnFocusIn", false));
+        enableLatinSwitchCheck_->setChecked(getBool("EnableLatinModeSwitch", false));
 
         bilingualCheck_->setChecked(getBool("EnableBilingualShift", true));
         if (kv.contains("BilingualCasePolicy")) setComboByData(bilingualCaseCombo_, kv["BilingualCasePolicy"]);
@@ -1023,6 +1047,7 @@ private:
             {"EnterSendsNewline", boolIni(enterNewlineCheck_->isChecked())},
             {"SpaceCyclesToRegister", boolIni(spaceRegCheck_->isChecked())},
             {"ResetModeOnFocusIn", boolIni(resetOnFocusCheck_->isChecked())},
+            {"EnableLatinModeSwitch", boolIni(enableLatinSwitchCheck_->isChecked())},
             {"EnableBilingualShift", boolIni(bilingualCheck_->isChecked())},
             {"BilingualCasePolicy", biCaseIni},
             {"IncludeFallbackEnglish", boolIni(fallbackEnCheck_->isChecked())},
@@ -1102,6 +1127,7 @@ private:
             {"enable_dynamic_numeric", dynNumCheck_->isChecked()},
             {"enable_history_learning", learnCheck_->isChecked()},
             {"reset_mode_on_focus_in", resetOnFocusCheck_->isChecked()},
+            {"enable_latin_mode_switch", enableLatinSwitchCheck_->isChecked()},
             {"mru_weight", mruWeightSpin_->value()},
             {"correction_weight", corrWeightSpin_->value()},
         };
@@ -1296,6 +1322,7 @@ private:
     QCheckBox *enterNewlineCheck_ = nullptr;
     QCheckBox *spaceRegCheck_ = nullptr;
     QCheckBox *resetOnFocusCheck_ = nullptr;
+    QCheckBox *enableLatinSwitchCheck_ = nullptr;
 
     QComboBox *selectKeysCombo_ = nullptr;
     QLineEdit *customSelectEdit_ = nullptr;

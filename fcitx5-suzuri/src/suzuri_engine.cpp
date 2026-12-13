@@ -243,6 +243,7 @@ void SuzuriEngine::pushConfigToServer() {
     p.enableDynamicNumeric = *config_.enableDynamicNumeric;
     p.enableHistoryLearning = *config_.enableHistoryLearning;
     p.resetModeOnFocusIn = *config_.resetModeOnFocusIn;
+    p.enableLatinModeSwitch = *config_.enableLatinModeSwitch;
     auto parseDoubleOr = [](const std::string &s, double fallback) -> double {
         if (s.empty()) return fallback;
         char *end = nullptr;

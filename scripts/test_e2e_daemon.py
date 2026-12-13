@@ -232,17 +232,30 @@ def main() -> None:
             cli.send_special(sid, KEY_ESCAPE)
             print(f"[OK] #10 Dynamic numeric ({ntop[0]}) + date candidates verified")
 
-            # 5. z-symbols (#2) + Fullwidth Latin `L`
+            # 5. z-symbols (#2) + Shift+L Bilingual (`Linux`!) + `la` -> `ぁ` (Latin switch OFF by default!)
             z_out = ""
             for ch in "zhzlz.":
                 z_out += cli.send_char(sid, ch)["commit"]
             assert z_out == "←→…", repr(z_out)
-            rl = cli.send_char(sid, "L")
+
+            # With default `enable_latin_mode_switch=False`, `Shift+L` starts bilingual `▽Linux` -> `Linux`!
+            for ch in "Linux":
+                cli.send_char(sid, ch)
+            r_lin = cli.send_special(sid, KEY_SPACE)
+            assert r_lin["candidates"][0]["surface"] == "Linux", r_lin["candidates"][:3]
+            cli.send_special(sid, KEY_RETURN)
+
+            # Lowercase `la` -> `ぁ` (never accidentally trapped in `A` mode!)
+            la_out = cli.send_char(sid, "l")["commit"] + cli.send_char(sid, "a")["commit"]
+            assert la_out == "ぁ", repr(la_out)
+
+            # Explicit Fullwidth Latin via `set_mode` RPC still works
+            rl = cli.call({"op": "set_mode", "sid": sid, "mode": "fullwidth_latin"})
             assert rl["mode_label"] == "Ａ", rl
             ra = cli.send_char(sid, "X")
             assert ra["commit"] == "Ｘ", ra
             cli.send_special(sid, ord("j"), ctrl=True, unicode="j")
-            print("[OK] #2 z-symbols (←→…) & Fullwidth Latin (Ａ) verified")
+            print("[OK] #2 z-symbols (←→…), Shift+L -> Linux, la -> ぁ, & Fullwidth Latin (Ａ) verified")
 
             # 6. Opt-in Dynamic Completion (#6) + HomeRow Select Keys (#8)
             cli.call(
@@ -309,11 +322,18 @@ def main() -> None:
             # 9. Reload dict RPC (#11) + Custom KeyMap + Fine-grained Config + ToggleLatin
             cli.call({"op": "set_style", "sid": sid, "style": "skk_hybrid"})
             keymap_file.write_text(
-                "next_candidate\tSpace,Ctrl+n\nprev_candidate\tx,Ctrl+p\ncommit\tReturn,Ctrl+m\n",
+                "next_candidate\tSpace,Ctrl+n\nprev_candidate\tx,Ctrl+p\ncommit\tReturn,Ctrl+m\nmode_latin\t\nmode_fullwidth_latin\t\n",
                 encoding="utf-8",
             )
             r_rel = cli.call({"op": "reload_dict"})
             assert r_rel["ok"], r_rel
+
+            # Even when enable_latin_mode_switch=True, cleared keys in keymap.tsv MUST stay disabled!
+            cli.call({"op": "config", "sid": sid, "enable_latin_mode_switch": True})
+            r_l_clr = cli.send_char(sid, "l")
+            assert r_l_clr["mode_label"] == "あ", r_l_clr
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.call({"op": "config", "sid": sid, "enable_latin_mode_switch": False})
 
             cli.call(
                 {

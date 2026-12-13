@@ -118,6 +118,9 @@ pub struct ImeConfig {
     pub enable_dynamic_numeric: bool,
     pub enable_history_learning: bool,
     pub reset_mode_on_focus_in: bool,
+    /// Enable halfwidth (`A`) / fullwidth (`Ａ`) Latin mode switch keys (`mode_latin` / `mode_fullwidth_latin`).
+    /// Default `false` so Shift+L (`Linux`/`LINE`/`LLM`) and `la`/`ltu` work smoothly in bilingual mode!
+    pub enable_latin_mode_switch: bool,
 }
 
 impl Default for ImeConfig {
@@ -148,6 +151,7 @@ impl Default for ImeConfig {
             enable_dynamic_numeric: true,
             enable_history_learning: true,
             reset_mode_on_focus_in: false,
+            enable_latin_mode_switch: false,
         }
     }
 }
@@ -713,13 +717,27 @@ impl ImeSession {
                 self.last_commit = None;
                 return self.build_response(false, String::new(), 0);
             }
-            keysym::EISU_TOGGLE => {
-                self.mode = InputMode::Latin;
-                self.direct_romaji.clear();
-                self.sticky_armed = false;
-                return self.build_response(true, String::new(), 0);
-            }
             _ => {}
+        }
+
+        // Non-printable Latin mode switch keys (e.g. hardware `Eisu_toggle`) — gated by config + KeyMap!
+        if self.config.enable_latin_mode_switch && ev.unicode.is_none() {
+            if self.keymap.matches(Action::ModeFullwidthLatin, ev) {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let out = self.apply_kana_mode(&flushed);
+                self.append_rolling_left(&out);
+                self.sticky_armed = false;
+                self.mode = InputMode::FullwidthLatin;
+                return self.build_response(true, out, 0);
+            }
+            if self.keymap.matches(Action::ModeLatin, ev) {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let out = self.apply_kana_mode(&flushed);
+                self.append_rolling_left(&out);
+                self.sticky_armed = false;
+                self.mode = InputMode::Latin;
+                return self.build_response(true, out, 0);
+            }
         }
 
         let Some(ch) = ev.unicode else {
@@ -752,7 +770,9 @@ impl ImeSession {
         let no_romaji_conflict =
             self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n";
         if !self.sticky_armed && no_romaji_conflict {
-            if self.keymap.matches(Action::ModeFullwidthLatin, ev) {
+            if self.config.enable_latin_mode_switch
+                && self.keymap.matches(Action::ModeFullwidthLatin, ev)
+            {
                 let flushed = self.direct_romaji.flush_for_convert();
                 let out = self.apply_kana_mode(&flushed);
                 self.append_rolling_left(&out);
@@ -769,7 +789,7 @@ impl ImeSession {
                 };
                 return self.build_response(true, out, 0);
             }
-            if self.keymap.matches(Action::ModeLatin, ev) {
+            if self.config.enable_latin_mode_switch && self.keymap.matches(Action::ModeLatin, ev) {
                 let flushed = self.direct_romaji.flush_for_convert();
                 let out = self.apply_kana_mode(&flushed);
                 self.append_rolling_left(&out);
@@ -1552,11 +1572,18 @@ impl ImeSession {
                 self.last_commit = None;
                 return self.build_response(false, String::new(), 0);
             }
-            keysym::EISU_TOGGLE => {
+            _ => {}
+        }
+
+        if self.config.enable_latin_mode_switch {
+            if self.keymap.matches(Action::ModeFullwidthLatin, ev) {
+                self.mode = InputMode::FullwidthLatin;
+                return self.build_response(true, String::new(), 0);
+            }
+            if self.keymap.matches(Action::ModeLatin, ev) {
                 self.mode = InputMode::Latin;
                 return self.build_response(true, String::new(), 0);
             }
-            _ => {}
         }
 
         let Some(ch) = ev.unicode else {

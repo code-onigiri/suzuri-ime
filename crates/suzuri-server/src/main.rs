@@ -75,6 +75,7 @@ impl ServerState {
         if let Some(v) = p.enable_dynamic_numeric { cfg.enable_dynamic_numeric = v; }
         if let Some(v) = p.enable_history_learning { cfg.enable_history_learning = v; }
         if let Some(v) = p.reset_mode_on_focus_in { cfg.reset_mode_on_focus_in = v; }
+        if let Some(v) = p.enable_latin_mode_switch { cfg.enable_latin_mode_switch = v; }
     }
 
     fn apply_patch_to_session(sess: &mut ImeSession, p: &ConfigPatch) {

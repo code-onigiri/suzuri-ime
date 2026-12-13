@@ -287,8 +287,10 @@ impl Default for KeyMap {
         km.set_str(Action::ToggleStyle, "Ctrl+Shift+M");
         km.set_str(Action::ToHiraganaMode, "Ctrl+j,Henkan,Hiragana_Katakana");
         km.set_str(Action::ToggleKatakana, "q");
-        km.set_str(Action::ModeLatin, "l,Eisu_toggle");
-        km.set_str(Action::ModeFullwidthLatin, "L");
+        // Disabled `l` / `L` by default so Shift+L (`Linux`/`LINE`/`LLM`) and `la`/`ltu` work cleanly
+        // in Meltype bilingual Shift mode; enable via `enable_latin_mode_switch` + keymap if desired.
+        km.set_str(Action::ModeLatin, "Eisu_toggle");
+        km.set_str(Action::ModeFullwidthLatin, "");
         km.set_str(Action::StartAbbrev, "/");
         km.set_str(Action::StickyShift, ";");
         km.set_str(Action::Convert, "Space,Henkan");
@@ -334,15 +336,26 @@ impl KeyMap {
         let Ok(text) = fs::read_to_string(path) else {
             return 0;
         };
+        self.load_tsv_str(&text)
+    }
+
+    pub fn load_tsv_str(&mut self, text: &str) -> usize {
         let mut count = 0;
-        for line in text.lines() {
-            let s = line.trim();
-            if s.is_empty() || s.starts_with('#') {
+        for raw_line in text.lines() {
+            // Preserve trailing `\t` so `action_name\t` (empty right-hand side) clears the binding!
+            let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if let Some((k, v)) = s.split_once('\t') {
+            if let Some((k, v)) = trimmed.split_once('\t') {
                 if let Some(act) = Action::from_str(k.trim()) {
-                    self.set_str(act, v.trim());
+                    let val = v.trim();
+                    if val.is_empty() || val == "-" || val.eq_ignore_ascii_case("none") {
+                        self.set_str(act, "");
+                    } else {
+                        self.set_str(act, val);
+                    }
                     count += 1;
                 }
             }
@@ -383,5 +396,13 @@ mod tests {
         km.set_str(Action::PrevCandidate, "Ctrl+p,Up");
         assert!(km.matches(Action::PrevCandidate, &KeyEvent::ctrl_char('p')));
         assert!(!km.matches(Action::PrevCandidate, &KeyEvent::char_key('x')));
+
+        // Empty binding in TSV (`action\t\n`) MUST clear/disable the action!
+        km.set_str(Action::ModeLatin, "l,Eisu_toggle");
+        assert!(km.matches(Action::ModeLatin, &KeyEvent::char_key('l')));
+        km.load_tsv_str("mode_latin\t\nmode_fullwidth_latin\t-\n");
+        assert!(!km.matches(Action::ModeLatin, &KeyEvent::char_key('l')));
+        assert!(!km.matches(Action::ModeLatin, &KeyEvent::special(keysym::EISU_TOGGLE)));
+        assert!(!km.matches(Action::ModeFullwidthLatin, &KeyEvent::char_key('L')));
     }
 }

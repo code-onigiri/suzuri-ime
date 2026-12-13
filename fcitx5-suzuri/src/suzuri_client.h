@@ -57,6 +57,7 @@ struct ClientConfigPayload {
     bool enableDynamicNumeric = true;
     bool enableHistoryLearning = true;
     bool resetModeOnFocusIn = false;
+    bool enableLatinModeSwitch = false;
     double mruWeight = 0.20;
     double correctionWeight = 3.50;
 };

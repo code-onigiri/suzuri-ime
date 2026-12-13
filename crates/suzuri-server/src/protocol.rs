@@ -32,6 +32,7 @@ pub struct ConfigPatch {
     pub enable_dynamic_numeric: Option<bool>,
     pub enable_history_learning: Option<bool>,
     pub reset_mode_on_focus_in: Option<bool>,
+    pub enable_latin_mode_switch: Option<bool>,
     pub mru_weight: Option<f32>,
     pub correction_weight: Option<f32>,
 }
@@ -178,6 +179,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 enable_dynamic_numeric: extract_bool(line, "enable_dynamic_numeric"),
                 enable_history_learning: extract_bool(line, "enable_history_learning"),
                 reset_mode_on_focus_in: extract_bool(line, "reset_mode_on_focus_in"),
+                enable_latin_mode_switch: extract_bool(line, "enable_latin_mode_switch"),
                 mru_weight: extract_f32(line, "mru_weight"),
                 correction_weight: extract_f32(line, "correction_weight"),
             };

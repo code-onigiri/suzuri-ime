@@ -261,7 +261,21 @@ ai /AI/
         let mut engine = test_engine();
         let mut sess = ImeSession::new(ImeConfig::default());
 
-        // `L` enters Fullwidth Latin mode (`Ａ`)
+        // By default (`enable_latin_mode_switch = false`), `Shift+L` starts bilingual conversion
+        // (`Linux`!) and lowercase `la` emits `ぁ` without ever trapping the user in `A`/`Ａ` mode!
+        let mut k_linux: Vec<KeyEvent> = "Linux".chars().map(KeyEvent::char_key).collect();
+        k_linux.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_lin) = type_keys(&mut sess, &mut engine, &k_linux);
+        assert_eq!(r_lin.candidates[0].surface, "Linux");
+        sess.reset();
+
+        let (la_out, _) = type_keys(&mut sess, &mut engine, &[KeyEvent::char_key('l'), KeyEvent::char_key('a')]);
+        assert_eq!(la_out, "ぁ");
+        assert_eq!(sess.mode, InputMode::Hiragana);
+
+        // When explicitly enabled + bound, `L` enters Fullwidth Latin mode (`Ａ`)
+        sess.config.enable_latin_mode_switch = true;
+        sess.keymap.set_str(Action::ModeFullwidthLatin, "L");
         let r_l = sess.handle_key(&mut engine, None, &KeyEvent::char_key('L'));
         assert_eq!(r_l.mode_label, "Ａ");
         let r_a = sess.handle_key(&mut engine, None, &KeyEvent::char_key('A'));

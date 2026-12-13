@@ -366,6 +366,7 @@ bool SuzuriClient::sendConfig(const ClientConfigPayload &cfg) {
        << ",\"enable_dynamic_numeric\":" << bstr(cfg.enableDynamicNumeric)
        << ",\"enable_history_learning\":" << bstr(cfg.enableHistoryLearning)
        << ",\"reset_mode_on_focus_in\":" << bstr(cfg.resetModeOnFocusIn)
+       << ",\"enable_latin_mode_switch\":" << bstr(cfg.enableLatinModeSwitch)
        << ",\"mru_weight\":" << cfg.mruWeight
        << ",\"correction_weight\":" << cfg.correctionWeight << "}";
     std::string reply;
