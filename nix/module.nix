@@ -8,6 +8,17 @@
 let
   cfg = config.services.suzuri;
   pkgsForSystem = self.packages.${pkgs.stdenv.hostPlatform.system};
+  effectiveDataDir =
+    if cfg.dataDir != null then cfg.dataDir else "${cfg.dataPackage}/share/suzuri-ime";
+  wrappedServer = pkgs.symlinkJoin {
+    name = "suzuri-server-wrapped";
+    paths = [ cfg.package ];
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postBuild = ''
+      wrapProgram "$out/bin/suzuri-server" \
+        --set-default SUZURI_DATA_DIR "${effectiveDataDir}"
+    '';
+  };
 in
 {
   options.services.suzuri = {
@@ -25,6 +36,12 @@ in
       description = "The fcitx5-suzuri addon package.";
     };
 
+    dataPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgsForSystem.suzuri-data;
+      description = "Prebuilt dictionary & neural model data package fetched from GitHub Releases.";
+    };
+
     defaultStyle = lib.mkOption {
       type = lib.types.enum [
         "skk_hybrid"
@@ -38,9 +55,8 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       description = ''
-        Optional explicit directory containing suzuri-skk runtime artifacts
-        (merged_v8_modern.szdk, ngram_v7.szng, colloc_v3.szcl, sem_ruri_v1.szsm, skk_reranker_v9.szsk).
-        When null, suzuri-server automatically looks in $XDG_DATA_HOME/suzuri-ime (~/.local/share/suzuri-ime).
+        Optional custom directory containing suzuri-skk runtime artifacts.
+        When null (default), automatically uses `services.suzuri.dataPackage` fetched via Nix.
       '';
     };
 
@@ -52,7 +68,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [ wrappedServer ];
 
     i18n.inputMethod.fcitx5.addons = lib.mkIf cfg.enableFcitx5Addon [
       cfg.addonPackage
@@ -64,12 +80,9 @@ in
       partOf = [ "graphical-session.target" ];
       after = [ "graphical-session.target" ];
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/suzuri-server --style ${cfg.defaultStyle}";
+        ExecStart = "${wrappedServer}/bin/suzuri-server --style ${cfg.defaultStyle}";
         Restart = "on-failure";
         RestartSec = 2;
-      };
-      environment = lib.optionalAttrs (cfg.dataDir != null) {
-        SUZURI_DATA_DIR = cfg.dataDir;
       };
     };
   };

@@ -75,6 +75,31 @@
             };
           };
 
+          suzuri-data = pkgs.stdenvNoCC.mkDerivation {
+            pname = "suzuri-data";
+            version = "0.1.0";
+
+            src = pkgs.fetchurl {
+              url = "https://github.com/code-onigiri/suzuri-ime/releases/download/v0.1.0/suzuri-data-v0.1.0.tar.zst";
+              hash = "sha256-N70Y795ZDSGsezasobimrSvXQN8vewDrF9NN097PjMg=";
+            };
+
+            nativeBuildInputs = [ pkgs.zstd ];
+            dontUnpack = true;
+
+            installPhase = ''
+              runHook preInstall
+              mkdir -p "$out/share/suzuri-ime"
+              tar --zstd -xf "$src" -C "$out/share/suzuri-ime"
+              runHook postInstall
+            '';
+
+            meta = with pkgs.lib; {
+              description = "Prebuilt dictionary, statistical tables, Ruri-v3 vectors, and neural reranker weights for suzuri-ime";
+              platforms = platforms.all;
+            };
+          };
+
           default = suzuri-server;
         });
 

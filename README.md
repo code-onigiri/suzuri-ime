@@ -104,9 +104,19 @@ suzuri-ime = {
 }
 ```
 
-辞書・モデル一式は `~/.local/share/suzuri-ime/`（または `services.suzuri.dataDir`）から自動読み込みされます：
-- `merged_v8_modern.szdk`
-- `ngram_v7.szng`
-- `colloc_v3.szcl`
-- `sem_ruri_v1.szsm`
-- `skk_reranker_v9.szsk`
+辞書・モデル一式（`suzuri-data`、約 172 MB）は **`nixosModules.suzuri` により GitHub Releases (`v0.1.0`) から自動取得・設定されるため、手動配置は不要**です（カスタム辞書を使いたい場合は `services.suzuri.dataDir = "/path/to/dir";` で上書きできます）。
+
+### 方法 C: 非 NixOS Linux でのデータ取得
+
+```bash
+mkdir -p ~/.local/share/suzuri-ime
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v0.1.0/suzuri-data-v0.1.0.tar.zst \
+  | tar --zstd -xf - -C ~/.local/share/suzuri-ime
+```
+
+同梱データ一覧:
+- `merged_v8_modern.szdk`（181.7万語・高速バイナリ SKK 辞書）
+- `colloc_v3.szcl`（587.7万共起ペア）
+- `skk_reranker_v9.szsk`（`SZSK0008` ニューラルリランカー）
+- `ngram_v7.szng`（N-gram 頻度表）
+- `sem_ruri_v1.szsm`（Ruri-v3 64次元 INT8 意味ベクトル表）
