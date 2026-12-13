@@ -76,9 +76,16 @@ fn main() {
 
     let mut dict = SkkDict::load_auto(&dict_path).expect("load dict");
     let _ = dict.load_freq_szng(Path::new("../suzuri-nn/artifacts/v7/ngram_v7.szng"));
-    let _ = dict.load_colloc_szcl(Path::new("../suzuri-skk/artifacts/colloc_v3.szcl"));
+    if dict.load_colloc_szcl(Path::new("../suzuri-skk/artifacts/colloc_v4.szcl")).is_err() {
+        let _ = dict.load_colloc_szcl(Path::new("../suzuri-skk/artifacts/colloc_v3.szcl"));
+    }
     let _ = dict.load_sem_szsm(Path::new("../suzuri-skk/artifacts/sem_ruri_v1.szsm"));
-    let model = NeuralReranker::load(Path::new("../suzuri-skk/artifacts/skk_reranker_v9.szsk")).ok();
+    if let Ok(en) = suzuri_skk::EnglishLexicon::load_tsv(Path::new("../suzuri-skk/dicts/english_v1.tsv")) {
+        dict.english = en;
+    }
+    let model = NeuralReranker::load(Path::new("../suzuri-skk/artifacts/skk_reranker_v10.szsk"))
+        .or_else(|_| NeuralReranker::load(Path::new("../suzuri-skk/artifacts/skk_reranker_v9.szsk")))
+        .ok();
     let mut engine = SuzuriSkkEngine::new(dict, model, EngineConfig::default());
     let mut sess = ImeSession::new(ImeConfig {
         style,

@@ -83,15 +83,33 @@ impl SuzuriSkkEngine {
 
     /// 変換を実行してスコア降順の候補リストを返す。
     pub fn convert(&self, req: &ConvertRequest<'_>) -> Vec<RankedCandidate> {
+        self.convert_with_extra_candidates(req, Vec::new())
+    }
+
+    /// 日本語辞書候補と外部追加候補（Meltype 日英・タイポ補正等）を同一の `SZSK0009` NN リランカーで統一評価する。
+    pub fn convert_with_extra_candidates(
+        &self,
+        req: &ConvertRequest<'_>,
+        extra_cands: Vec<Candidate>,
+    ) -> Vec<RankedCandidate> {
         let allow_implicit = req
             .allow_implicit_okuri
             .unwrap_or(self.config.allow_implicit_okuri);
-        let mut cands = self.dict.generate_candidates(
-            req.reading,
-            req.okuri,
-            allow_implicit,
-            self.config.max_candidates,
-        );
+        let mut cands = if req.reading.is_empty() {
+            Vec::new()
+        } else {
+            self.dict.generate_candidates(
+                req.reading,
+                req.okuri,
+                allow_implicit,
+                self.config.max_candidates,
+            )
+        };
+        for ec in extra_cands {
+            if !cands.iter().any(|c| c.surface == ec.surface) {
+                cands.push(ec);
+            }
+        }
         if cands.is_empty() {
             return Vec::new();
         }
@@ -153,6 +171,9 @@ impl SuzuriSkkEngine {
                 let sym_pen = if is_symbol_only(&c.surface) { -1.2 } else { 0.0 };
                 let user_b = if c.source == CandidateSource::UserDict {
                     2.0
+                } else if c.source == CandidateSource::EnglishDict {
+                    // Ensure bilingual English candidates survive the Stage-1 Top-24 funnel into Stage-2 NN!
+                    if c.kind == CandidateKind::EnglishBroken { 4.0 } else { 1.6 }
                 } else {
                     0.0
                 };
@@ -231,9 +252,10 @@ impl SuzuriSkkEngine {
 
         // 辞書に明示エントリ (dict_prior >= 0.95) がある場合、コーパス頻度ゼロの自動カナフォールバック
         // （例: 「シンニーサ」vs「新NISA」、「チャットジーピーティー」vs「ChatGPT」）が誤って1位を奪うのを防ぐ。
-        let has_strong_dict_entry = cands
-            .iter()
-            .any(|c| c.source != CandidateSource::Fallback && c.dict_prior >= 0.95);
+        let has_strong_dict_entry = cands.iter().any(|c| {
+            (c.source != CandidateSource::Fallback && c.dict_prior >= 0.95)
+                || (c.source == CandidateSource::EnglishDict && c.dict_prior >= 0.45)
+        });
 
         let mut ranked: Vec<RankedCandidate> = cands
             .into_iter()

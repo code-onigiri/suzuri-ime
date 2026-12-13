@@ -3,6 +3,7 @@
 pub mod colloc;
 pub mod dict;
 pub mod engine;
+pub mod english;
 pub mod features;
 pub mod freq;
 pub mod history;
@@ -13,9 +14,12 @@ pub mod simd;
 pub use colloc::{CollocScore, CollocTable};
 pub use dict::{Candidate, CandidateKind, CandidateSource, SkkDict};
 pub use engine::{ConvertRequest, EngineConfig, RankedCandidate, SuzuriSkkEngine};
+pub use english::{EnglishEntry, EnglishLexicon};
 pub use freq::FreqTable;
 pub use history::{HistorySignals, SessionHistory};
-pub use model::NeuralReranker;
+pub use model::{
+    NeuralReranker, is_canonical_or_mixed_case, left_has_ascii_cue, left_has_katakana_cue,
+};
 pub use sem::{SemScore, SemTable};
 
 #[cfg(test)]

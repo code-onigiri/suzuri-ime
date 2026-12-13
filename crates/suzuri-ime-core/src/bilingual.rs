@@ -44,7 +44,215 @@ pub enum BilingualCasePolicy {
     PreferCapitalized,
 }
 
+/// Build raw `Candidate` structs (`CandidateSource::EnglishDict`) for unified `SZSK0009` (`v10`)
+/// bilingual neural reranking!
+///
+/// Uses `engine.dict.english` (50,295-word lexicon + canonical tech/brand + SymSpell 1-edit typo correction)
+/// when loaded, and falls back gracefully to the built-in `CANONICAL_TECH` / `COMMON_ENGLISH` tables.
+pub fn build_bilingual_english_candidates(
+    engine: &SuzuriSkkEngine,
+    raw_ascii: &str,
+    romaji_broken: bool,
+    explicit_camelcase: bool,
+    case_policy: BilingualCasePolicy,
+    include_fallback_english: bool,
+    enable_typo: bool,
+) -> Vec<Candidate> {
+    if !looks_like_english(raw_ascii) {
+        return Vec::new();
+    }
+    let started_upper = match case_policy {
+        BilingualCasePolicy::PreserveTyped => raw_ascii
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase()),
+        BilingualCasePolicy::PreferLower => false,
+        BilingualCasePolicy::PreferCapitalized => true,
+    };
+
+    if !engine.dict.english.is_empty() {
+        let mut out = engine.dict.english.generate_candidates(
+            raw_ascii,
+            romaji_broken,
+            explicit_camelcase,
+            started_upper,
+            include_fallback_english,
+            enable_typo,
+        );
+        // Also merge any SKK ASCII abbrev entries not yet present
+        let lower = raw_ascii.to_ascii_lowercase();
+        let kind = if romaji_broken {
+            CandidateKind::EnglishBroken
+        } else {
+            CandidateKind::EnglishAmbig
+        };
+        for c in engine.dict.generate_candidates(&lower, None, false, 6) {
+            if c.source != CandidateSource::Fallback
+                && c.surface.chars().any(|ch| ch.is_ascii_alphabetic())
+                && !out.iter().any(|x| x.surface == c.surface)
+            {
+                out.push(Candidate {
+                    stem: c.surface.clone(),
+                    surface: c.surface,
+                    okuri: None,
+                    reading: lower.clone(),
+                    annotation: Some("[英/辞書]".to_string()),
+                    dict_prior: (0.65 + 0.25 * c.dict_prior).clamp(0.2, 0.95),
+                    freq_prior: c.freq_prior,
+                    is_explicit_okuri: false,
+                    source: CandidateSource::EnglishDict,
+                    kind,
+                });
+            }
+        }
+        return out;
+    }
+
+    // Fallback when `english_v1.tsv` is not loaded (e.g. minimal unit tests)
+    let lower = raw_ascii.to_ascii_lowercase();
+    let title_str = capitalize_first(&lower);
+    let upper_str = lower.to_ascii_uppercase();
+    let kind = if romaji_broken {
+        CandidateKind::EnglishBroken
+    } else {
+        CandidateKind::EnglishAmbig
+    };
+    let mut out: Vec<Candidate> = Vec::new();
+    let mut push = |surf: String, ann: &str, prior: f32| {
+        if out.iter().any(|c| c.surface == surf) {
+            return;
+        }
+        out.push(Candidate {
+            stem: surf.clone(),
+            surface: surf,
+            okuri: None,
+            reading: lower.clone(),
+            annotation: Some(ann.to_string()),
+            dict_prior: prior.clamp(0.05, 1.0),
+            freq_prior: prior.clamp(0.0, 1.0),
+            is_explicit_okuri: false,
+            source: CandidateSource::EnglishDict,
+            kind,
+        });
+    };
+    if let Ok(idx) = CANONICAL_TECH.binary_search_by_key(&lower.as_str(), |&(k, _)| k) {
+        push(CANONICAL_TECH[idx].1.to_string(), "[英/技術]", 0.95);
+    }
+    if COMMON_ENGLISH.binary_search(&lower.as_str()).is_ok() {
+        let (p1, p2) = if started_upper {
+            (title_str.clone(), lower.clone())
+        } else {
+            (lower.clone(), title_str.clone())
+        };
+        push(p1, "[英語]", 0.80);
+        push(p2, "[英語]", 0.72);
+    }
+    if explicit_camelcase {
+        push(raw_ascii.to_string(), "[英字]", 0.94);
+    }
+    if romaji_broken {
+        let (p1, p2) = if started_upper {
+            (title_str, lower.clone())
+        } else {
+            (lower.clone(), title_str)
+        };
+        push(p1, "[英字]", 0.45);
+        push(p2, "[英字]", 0.35);
+        if lower.len() <= 4 {
+            push(upper_str, "[英大文字]", 0.30);
+        }
+    } else if include_fallback_english && lower.len() >= 3 {
+        let (p1, p2) = if started_upper {
+            (title_str, lower.clone())
+        } else {
+            (lower.clone(), title_str)
+        };
+        push(p1, "[英字]", 0.12);
+        push(p2, "[英字]", 0.08);
+    }
+    out
+}
+
+/// Frequency-ranked English prefix completions for `Tab` dynamic completion in `▽` mode.
+pub fn english_prefix_completions(
+    engine: &SuzuriSkkEngine,
+    raw_ascii: &str,
+    case_policy: BilingualCasePolicy,
+    max_results: usize,
+) -> Vec<(String, String)> {
+    if raw_ascii.len() < 2
+        || raw_ascii.len() > 24
+        || !raw_ascii.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Vec::new();
+    }
+    let lower = raw_ascii.to_ascii_lowercase();
+    let started_upper = match case_policy {
+        BilingualCasePolicy::PreserveTyped => raw_ascii
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase()),
+        BilingualCasePolicy::PreferLower => false,
+        BilingualCasePolicy::PreferCapitalized => true,
+    };
+
+    if !engine.dict.english.is_empty() {
+        return engine
+            .dict
+            .english
+            .prefix_completions(&lower, max_results, true)
+            .into_iter()
+            .map(|e| {
+                let surf = if e.is_canonical {
+                    e.canonical.clone()
+                } else if started_upper {
+                    capitalize_first(&e.key)
+                } else {
+                    e.key.clone()
+                };
+                (surf.clone(), surf)
+            })
+            .collect();
+    }
+
+    // Fallback prefix scan over built-in tables when `english_v1.tsv` isn't loaded
+    let mut out = Vec::new();
+    let start = CANONICAL_TECH.partition_point(|&(k, _)| k < lower.as_str());
+    for &(k, canon) in &CANONICAL_TECH[start..] {
+        if !k.starts_with(&lower) {
+            break;
+        }
+        if k != lower {
+            out.push((canon.to_string(), canon.to_string()));
+            if out.len() >= max_results {
+                return out;
+            }
+        }
+    }
+    let cstart = COMMON_ENGLISH.partition_point(|&k| k < lower.as_str());
+    for &k in &COMMON_ENGLISH[cstart..] {
+        if !k.starts_with(&lower) {
+            break;
+        }
+        if k != lower {
+            let s = if started_upper {
+                capitalize_first(k)
+            } else {
+                k.to_string()
+            };
+            if !out.iter().any(|(x, _)| x.eq_ignore_ascii_case(&s)) {
+                out.push((s.clone(), s));
+                if out.len() >= max_results {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Generate and score Meltype-style English/tech candidates for `raw_ascii` in `▽` mode.
+/// (Used as backwards-compatible scoring path when `engine.model` is absent or pre-v10.)
 ///
 /// `explicit_camelcase`: true if the user explicitly typed uppercase mid-word (e.g. `TypeScript`, `GitHub`).
 pub fn generate_bilingual_english_candidates(
@@ -72,6 +280,35 @@ pub fn generate_bilingual_english_candidates(
         BilingualCasePolicy::PreferCapitalized => true,
     };
     let mut forms: Vec<(String, &'static str, f32)> = Vec::new();
+
+    // 0. 50,000-word EnglishLexicon + SymSpell 1-edit typo correction (if loaded)
+    let mut lex_exact_hit = false;
+    if !engine.dict.english.is_empty() {
+        let lex_cands = engine.dict.english.generate_candidates(
+            raw_ascii,
+            romaji_broken,
+            explicit_camelcase,
+            started_upper,
+            false,
+            true,
+        );
+        if engine.dict.english.exact(&lower).is_some() {
+            lex_exact_hit = true;
+        }
+        for c in lex_cands {
+            if !forms.iter().any(|(s, _, _)| s == &c.surface) {
+                let ann: &'static str = match c.annotation.as_deref() {
+                    Some("[英/技術]") => "[英/技術]",
+                    Some("[英/補正]") => "[英/補正]",
+                    Some("[英語]") => "[英語]",
+                    Some("[英大文字]") => "[英大文字]",
+                    _ => "[英字]",
+                };
+                let prior = 1.6 + 2.4 * c.dict_prior;
+                forms.push((c.surface, ann, prior));
+            }
+        }
+    }
 
     // 1. Canonical tech / brand casing (sorted binary search)
     let has_canonical = CANONICAL_TECH
@@ -165,7 +402,8 @@ pub fn generate_bilingual_english_candidates(
     // 6. Always ensure Capitalized & lowercase forms are present when romaji is broken OR
     // any English source matched, AND also append low-priority fallback English forms for
     // arbitrary identifiers (e.g. `Shift+S` `uzuri` -> `Suzuri` / `suzuri` after Japanese kanji)!
-    let is_known_en = has_canonical.is_some()
+    let is_known_en = lex_exact_hit
+        || has_canonical.is_some()
         || had_abbrev_hit
         || is_common_en
         || explicit_camelcase

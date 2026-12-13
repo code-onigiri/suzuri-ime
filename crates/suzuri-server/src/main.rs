@@ -307,6 +307,7 @@ fn main() {
     let mut freq_override: Option<PathBuf> = None;
     let mut colloc_override: Option<PathBuf> = None;
     let mut sem_override: Option<PathBuf> = None;
+    let mut english_override: Option<PathBuf> = None;
     let mut user_dict_path = default_user_dict_path();
     let mut history_path = default_history_path();
     let mut custom_romaji_path = default_custom_romaji_path();
@@ -323,6 +324,7 @@ fn main() {
             "--freq" => freq_override = Some(PathBuf::from(args.next().expect("--freq needs path"))),
             "--colloc" => colloc_override = Some(PathBuf::from(args.next().expect("--colloc needs path"))),
             "--sem" => sem_override = Some(PathBuf::from(args.next().expect("--sem needs path"))),
+            "--english" => english_override = Some(PathBuf::from(args.next().expect("--english needs path"))),
             "--user-dict" => user_dict_path = PathBuf::from(args.next().expect("--user-dict needs path")),
             "--history" => history_path = PathBuf::from(args.next().expect("--history needs path")),
             "--romaji-tsv" => {
@@ -340,7 +342,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "suzuri-server [--socket PATH] [--data-dir DIR] [--dict PATH] [--model PATH] [--freq PATH] [--colloc PATH] [--sem PATH] [--user-dict PATH] [--history PATH] [--romaji-tsv PATH] [--style skk_hybrid|standard]"
+                    "suzuri-server [--socket PATH] [--data-dir DIR] [--dict PATH] [--model PATH] [--freq PATH] [--colloc PATH] [--sem PATH] [--english PATH] [--user-dict PATH] [--history PATH] [--romaji-tsv PATH] [--keymap-tsv PATH] [--style skk_hybrid|standard]"
                 );
                 return;
             }
@@ -380,6 +382,8 @@ fn main() {
         resolve_artifact(
             &roots,
             &[
+                "colloc_v4.szcl",
+                "artifacts/colloc_v4.szcl",
                 "colloc_v3.szcl",
                 "artifacts/colloc_v3.szcl",
                 "colloc_v2.szcl",
@@ -390,10 +394,22 @@ fn main() {
     let sem_path = sem_override.or_else(|| {
         resolve_artifact(&roots, &["sem_ruri_v1.szsm", "artifacts/sem_ruri_v1.szsm"])
     });
+    let english_path = english_override.or_else(|| {
+        resolve_artifact(
+            &roots,
+            &[
+                "english_v1.tsv",
+                "dicts/english_v1.tsv",
+                "artifacts/english_v1.tsv",
+            ],
+        )
+    });
     let model_path = model_override.or_else(|| {
         resolve_artifact(
             &roots,
             &[
+                "skk_reranker_v10.szsk",
+                "artifacts/skk_reranker_v10.szsk",
                 "skk_reranker_v9.szsk",
                 "artifacts/skk_reranker_v9.szsk",
                 "skk_reranker_v7.szsk",
@@ -423,6 +439,17 @@ fn main() {
     if let Some(ref p) = sem_path {
         if let Ok(n) = dict.load_sem_szsm(p) {
             eprintln!("[suzuri-server] Loaded sem {:?} ({} terms)", p, n);
+        }
+    }
+    if let Some(ref p) = english_path {
+        match suzuri_skk::EnglishLexicon::load_tsv(p) {
+            Ok(lex) => {
+                eprintln!("[suzuri-server] Loaded english {:?} ({} words)", p, lex.len());
+                dict.english = lex;
+            }
+            Err(e) => {
+                eprintln!("[suzuri-server] Warning: failed to load english {:?}: {e}", p);
+            }
         }
     }
 

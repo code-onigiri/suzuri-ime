@@ -26,7 +26,8 @@ use crate::simd::{add_i8_scaled, dot_f32, linear_plain, linear_relu};
 const MAGIC_V6: &[u8; 8] = b"SZSK0006";
 const MAGIC_V7: &[u8; 8] = b"SZSK0007";
 const MAGIC_V8: &[u8; 8] = b"SZSK0008";
-pub const FUSION_IN_DIM: usize = 46;
+const MAGIC_V9: &[u8; 8] = b"SZSK0009";
+pub const FUSION_IN_DIM: usize = 52;
 const MAX_STACK_D: usize = 128;
 const MAX_STACK_K: usize = 64;
 
@@ -39,6 +40,7 @@ pub struct NeuralReranker {
     pub d_sem: usize,
     pub d_syn: usize,
     pub d_fuse_hidden: usize,
+    pub bilingual_aware: bool,
 
     ctx_emb_q: Vec<i8>,
     ctx_emb_scale: Vec<f32>,
@@ -80,7 +82,9 @@ impl NeuralReranker {
 
         let mut magic = [0u8; 8];
         r.read_exact(&mut magic)?;
-        let file_fuse_in = if &magic == MAGIC_V8 {
+        let file_fuse_in = if &magic == MAGIC_V9 {
+            52usize
+        } else if &magic == MAGIC_V8 {
             46usize
         } else if &magic == MAGIC_V7 {
             40usize
@@ -89,9 +93,10 @@ impl NeuralReranker {
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("invalid SZSK0006/0007/0008 magic: {:?}", magic),
+                format!("invalid SZSK0006/0007/0008/0009 magic: {:?}", magic),
             ));
         };
+        let bilingual_aware = &magic == MAGIC_V9;
 
         let ctx_buckets = read_u32(&mut r)? as usize;
         let cand_buckets = read_u32(&mut r)? as usize;
@@ -161,6 +166,7 @@ impl NeuralReranker {
             d_sem,
             d_syn,
             d_fuse_hidden,
+            bilingual_aware,
             ctx_emb_q,
             ctx_emb_scale,
             ctx_sal,
@@ -182,6 +188,11 @@ impl NeuralReranker {
             f_w2,
             f_b2,
         })
+    }
+
+    #[inline]
+    pub fn is_bilingual_aware(&self) -> bool {
+        self.bilingual_aware
     }
 
     pub fn estimated_memory_bytes(&self) -> usize {
@@ -427,8 +438,10 @@ impl NeuralReranker {
             .map(|s| s.ctx_mean)
             .fold(f32::NEG_INFINITY, f32::max);
 
-        // 6. 46次元 Residual Fusion (skip + MLP)
+        // 6. 52次元 Residual Fusion (skip + MLP) — 46..52 は EnglishDict 候補専用 (純日本語は 0.0 で完全分布一致)
         let kanji_cache = KanjiReuseCache::new(left_context, global_context);
+        let left_ascii_cue = left_has_ascii_cue(left_context);
+        let left_kata_cue = left_has_katakana_cue(left_context);
         let mut scores = Vec::with_capacity(k);
         let mut f_hid = [0.0f32; 128];
         for i in 0..k {
@@ -439,6 +452,19 @@ impl NeuralReranker {
             let h = history.get(i).copied().unwrap_or_default();
             let surf_len = (cand.surface.chars().count().min(12) as f32) * (1.0 / 12.0);
             let (kr_near, kr_doc) = kanji_cache.score(&cand.surface);
+            let is_en = cand.source == CandidateSource::EnglishDict;
+            let (en_f0, en_f1, en_f2, en_f3, en_f4, en_f5) = if is_en {
+                (
+                    1.0,
+                    cand.dict_prior,
+                    if left_ascii_cue { 1.0 } else { 0.0 },
+                    if left_kata_cue { 1.0 } else { 0.0 },
+                    if is_canonical_or_mixed_case(&cand.surface) { 1.0 } else { 0.0 },
+                    if cand.kind == CandidateKind::EnglishBroken { 1.0 } else { 0.0 },
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            };
 
             let feat = [
                 // 0..12: Neural Bi-Encoder + FiLM 8-Slot Cross-Match + Sibling Contrasts
@@ -495,6 +521,13 @@ impl NeuralReranker {
                 if max_sa.is_finite() { sm.any_max - max_sa } else { 0.0 },
                 sm.ctx_mean,
                 if max_sm.is_finite() { sm.ctx_mean - max_sm } else { 0.0 },
+                // 46..52: Unified Bilingual Features (0.0 for all pure-Japanese candidates)
+                en_f0,
+                en_f1,
+                en_f2,
+                en_f3,
+                en_f4,
+                en_f5,
             ];
 
             let skip = dot_f32(&self.f_skip, &feat);
@@ -505,6 +538,43 @@ impl NeuralReranker {
 
         scores
     }
+}
+
+#[inline]
+pub fn left_has_ascii_cue(left_context: &str) -> bool {
+    left_context
+        .chars()
+        .rev()
+        .take(20)
+        .any(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '/' | ':' | '+' | '#'))
+}
+
+#[inline]
+pub fn left_has_katakana_cue(left_context: &str) -> bool {
+    left_context
+        .chars()
+        .rev()
+        .take(14)
+        .any(crate::dict::is_katakana)
+}
+
+#[inline]
+pub fn is_canonical_or_mixed_case(surface: &str) -> bool {
+    let mut has_upper = false;
+    let mut has_lower = false;
+    let mut non_initial_upper = false;
+    for (idx, ch) in surface.chars().enumerate() {
+        if ch.is_ascii_uppercase() {
+            has_upper = true;
+            if idx > 0 {
+                non_initial_upper = true;
+            }
+        } else if ch.is_ascii_lowercase() {
+            has_lower = true;
+        }
+    }
+    // Acronyms (AI, API, VS, LINE) or CamelCase (GitHub, TypeScript, NixOS)
+    (has_upper && !has_lower && surface.len() >= 2) || non_initial_upper
 }
 
 #[inline]

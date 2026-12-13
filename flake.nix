@@ -100,11 +100,11 @@
 
           suzuri-data = pkgs.stdenvNoCC.mkDerivation {
             pname = "suzuri-data";
-            version = "0.1.0";
+            version = "0.2.0";
 
             src = pkgs.fetchurl {
-              url = "https://github.com/code-onigiri/suzuri-ime/releases/download/v0.1.0/suzuri-data-v0.1.0.tar.zst";
-              hash = "sha256-N70Y795ZDSGsezasobimrSvXQN8vewDrF9NN097PjMg=";
+              url = "https://github.com/code-onigiri/suzuri-ime/releases/download/v0.2.0/suzuri-data-v0.2.0.tar.zst";
+              hash = "sha256-aCKXZAJ4PEWy9fz57nYf8kXGtySY8dUx+amma7R0Ggc=";
             };
 
             nativeBuildInputs = [ pkgs.zstd ];

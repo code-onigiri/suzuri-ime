@@ -13,7 +13,10 @@
 
 use suzuri_skk::{CandidateSource, ConvertRequest, RankedCandidate, SuzuriSkkEngine};
 
-use crate::bilingual::{BilingualCasePolicy, generate_bilingual_english_candidates, is_romaji_broken};
+use crate::bilingual::{
+    BilingualCasePolicy, build_bilingual_english_candidates, english_prefix_completions,
+    generate_bilingual_english_candidates, is_romaji_broken,
+};
 use crate::dynamic::{dynamic_date_candidates, dynamic_numeric_candidates};
 use crate::keymap::{Action, KeyMap};
 use crate::romaji::{
@@ -900,21 +903,33 @@ impl ImeSession {
             return self.build_response(true, out, 0);
         }
 
-        // #6 Opt-in Dynamic Completion (KeyMap customizable!)
+        // #6 Opt-in Dynamic Completion (Japanese + English prefix completion on `Tab`!)
         if self.config.enable_dynamic_completion && self.keymap.matches(Action::DynamicComplete, ev) {
             let mut completed = false;
             if let Phase::Composing {
                 kana,
                 cursor_char,
                 romaji,
+                raw_ascii,
+                explicit_camelcase,
                 completion,
                 ..
             } = &mut self.phase
             {
                 if let Some((comp_reading, _)) = completion.take() {
                     romaji.clear();
-                    *kana = comp_reading;
-                    *cursor_char = kana.chars().count();
+                    if comp_reading.is_ascii() {
+                        *raw_ascii = comp_reading.clone();
+                        *explicit_camelcase = comp_reading
+                            .chars()
+                            .skip(1)
+                            .any(|c| c.is_ascii_uppercase());
+                        *kana = comp_reading;
+                        *cursor_char = kana.chars().count();
+                    } else {
+                        *kana = comp_reading;
+                        *cursor_char = kana.chars().count();
+                    }
                     completed = true;
                 }
             }
@@ -1206,57 +1221,111 @@ impl ImeSession {
             ranked.extend(num_cands);
         }
 
-        // 2. Meltype-style Bilingual English/Tech candidates (ONLY in Shift `▽` mode when enabled!)
-        let en_cands = if self.config.enable_bilingual_shift
+        // 2 & 3. Unified Bilingual Neural Reranking (SZSK0009 / v10) OR Legacy Fusion Fallback!
+        let use_bilingual = self.config.enable_bilingual_shift
             && !abbrev
             && explicit_okuri.is_none()
-            && !raw_ascii.is_empty()
-        {
-            generate_bilingual_english_candidates(
+            && !raw_ascii.is_empty();
+        let unified_v10 = use_bilingual
+            && engine
+                .model
+                .as_ref()
+                .is_some_and(|m| m.is_bilingual_aware());
+
+        if unified_v10 {
+            let en_extra = build_bilingual_english_candidates(
                 engine,
-                &left_ctx,
                 &raw_ascii,
                 romaji_broken,
                 explicit_camelcase,
                 self.config.bilingual_case_policy,
                 self.config.include_fallback_english,
-            )
-        } else {
-            Vec::new()
-        };
-
-        // 3. Normal Japanese conversion via `suzuri-skk`
-        let jp_cands = if !romaji_broken || en_cands.is_empty() {
+                true,
+            );
+            // Remember preferred casing (first emitted form per lowercase word) so secondary
+            // case variants (`rust` vs `Rust`, `hello` vs `Hello`) respect `BilingualCasePolicy`
+            // without ever inflating English scores against Japanese candidates.
+            let mut preferred_case: Vec<(String, String)> = Vec::new();
+            for ec in &en_extra {
+                let k = ec.surface.to_ascii_lowercase();
+                if !preferred_case.iter().any(|(ek, _)| ek == &k) {
+                    preferred_case.push((k, ec.surface.clone()));
+                }
+            }
             let req = ConvertRequest {
                 left_context: &left_ctx,
                 global_context: &[],
-                reading: &reading,
+                reading: if romaji_broken && !en_extra.is_empty() {
+                    ""
+                } else {
+                    &reading
+                },
                 okuri: explicit_okuri.as_deref(),
                 allow_implicit_okuri: Some(
                     self.config.allow_implicit_okuri && explicit_okuri.is_none() && !abbrev,
                 ),
             };
-            engine.convert(&req)
+            let unified_cands = engine.convert_with_extra_candidates(&req, en_extra);
+            for mut c in unified_cands {
+                if c.candidate.source == CandidateSource::EnglishDict {
+                    let k = c.candidate.surface.to_ascii_lowercase();
+                    if let Some((_, pref)) = preferred_case.iter().find(|(ek, _)| ek == &k) {
+                        if &c.candidate.surface != pref {
+                            c.total_score -= 0.55;
+                        }
+                    }
+                }
+                if !ranked.iter().any(|x| x.candidate.surface == c.candidate.surface) {
+                    ranked.push(c);
+                }
+            }
         } else {
-            Vec::new()
-        };
-        let jp_has_real_word = jp_cands
-            .iter()
-            .any(|c| c.candidate.source != CandidateSource::Fallback);
+            // Legacy / no-model path (still uses 50k EnglishLexicon + SymSpell typo correction!)
+            let en_cands = if use_bilingual {
+                generate_bilingual_english_candidates(
+                    engine,
+                    &left_ctx,
+                    &raw_ascii,
+                    romaji_broken,
+                    explicit_camelcase,
+                    self.config.bilingual_case_policy,
+                    self.config.include_fallback_english,
+                )
+            } else {
+                Vec::new()
+            };
 
-        for c in jp_cands {
-            if !ranked.iter().any(|x| x.candidate.surface == c.candidate.surface) {
-                ranked.push(c);
-            }
-        }
+            let jp_cands = if !romaji_broken || en_cands.is_empty() {
+                let req = ConvertRequest {
+                    left_context: &left_ctx,
+                    global_context: &[],
+                    reading: &reading,
+                    okuri: explicit_okuri.as_deref(),
+                    allow_implicit_okuri: Some(
+                        self.config.allow_implicit_okuri && explicit_okuri.is_none() && !abbrev,
+                    ),
+                };
+                engine.convert(&req)
+            } else {
+                Vec::new()
+            };
+            let jp_has_real_word = jp_cands
+                .iter()
+                .any(|c| c.candidate.source != CandidateSource::Fallback);
 
-        // 4. Fuse Meltype English candidates into candidate pool.
-        for mut ec in en_cands {
-            if !jp_has_real_word && ec.total_score > 0.0 {
-                ec.total_score += 3.5;
+            for c in jp_cands {
+                if !ranked.iter().any(|x| x.candidate.surface == c.candidate.surface) {
+                    ranked.push(c);
+                }
             }
-            if !ranked.iter().any(|x| x.candidate.surface == ec.candidate.surface) {
-                ranked.push(ec);
+
+            for mut ec in en_cands {
+                if !jp_has_real_word && ec.total_score > 0.0 {
+                    ec.total_score += 3.5;
+                }
+                if !ranked.iter().any(|x| x.candidate.surface == ec.candidate.surface) {
+                    ranked.push(ec);
+                }
             }
         }
 
@@ -2292,18 +2361,48 @@ impl ImeSession {
         if !self.config.enable_dynamic_completion {
             return;
         }
+        let bilingual_on = self.config.enable_bilingual_shift;
+        let case_policy = self.config.bilingual_case_policy;
         if let Phase::Composing {
             kana,
             romaji,
+            raw_ascii,
             okuri_kana,
+            abbrev,
             completion,
             ..
         } = &mut self.phase
         {
-            if okuri_kana.is_some() || !romaji.is_empty() || kana.chars().count() < 2 {
+            if okuri_kana.is_some() {
                 *completion = None;
+                return;
+            }
+            let broken = !*abbrev
+                && (romaji.had_dropped_alpha() || is_romaji_broken(kana, romaji.pending()));
+            if bilingual_on && broken && raw_ascii.len() >= 2 {
+                *completion = english_prefix_completions(engine, raw_ascii, case_policy, 1)
+                    .into_iter()
+                    .next();
+            } else if !romaji.is_empty() || kana.chars().count() < 2 {
+                // While a consonant is pending (e.g. `▽typs` / `▽conf`), still offer English prefix completion!
+                if bilingual_on && !*abbrev && raw_ascii.len() >= 3 {
+                    *completion = english_prefix_completions(engine, raw_ascii, case_policy, 1)
+                        .into_iter()
+                        .next();
+                } else {
+                    *completion = None;
+                }
             } else {
-                *completion = engine.dict.prefix_completions(kana, 1).into_iter().next();
+                let jp = engine.dict.prefix_completions(kana, 1).into_iter().next();
+                if jp.is_some() {
+                    *completion = jp;
+                } else if bilingual_on && !*abbrev && raw_ascii.len() >= 3 {
+                    *completion = english_prefix_completions(engine, raw_ascii, case_policy, 1)
+                        .into_iter()
+                        .next();
+                } else {
+                    *completion = None;
+                }
             }
         }
     }
@@ -2590,8 +2689,10 @@ impl ImeSession {
                     style: PreeditStyle::Underline,
                 });
 
-                if !show_bilingual_raw {
-                    if let Some((comp_r, comp_s)) = completion {
+                if let Some((comp_r, comp_s)) = completion {
+                    if comp_r == comp_s {
+                        aux_up = format!("Tab補完: {comp_s}");
+                    } else if !show_bilingual_raw {
                         aux_up = format!("Tab補完: {comp_s} ({comp_r})");
                     }
                 }

@@ -324,4 +324,37 @@ ai /AI/
         let (_, r_lo) = type_keys(&mut sess, &mut engine, &k_hi);
         assert_eq!(r_lo.candidates[0].surface, "hello");
     }
+
+    #[test]
+    fn english_tab_prefix_completion_and_typo_correction_work() {
+        let mut engine = test_engine();
+        let en_path = std::path::Path::new("/home/codeonigiri/source/suzuri/suzuri-skk/dicts/english_v1.tsv");
+        if en_path.exists() {
+            engine.dict.english = suzuri_skk::EnglishLexicon::load_tsv(en_path).unwrap();
+        }
+        let mut cfg = ImeConfig::default();
+        cfg.enable_dynamic_completion = true;
+        let mut sess = ImeSession::new(cfg);
+
+        // Step 3A: English prefix completion on Tab: `▽Typs` / `▽Typesc` -> Tab -> `▽TypeScript`!
+        let k_pref: Vec<KeyEvent> = "Typesc".chars().map(KeyEvent::char_key).collect();
+        let (_, r_hint) = type_keys(&mut sess, &mut engine, &k_pref);
+        assert!(r_hint.aux_up.contains("TypeScript"), "got aux={}", r_hint.aux_up);
+        let r_tab = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::TAB));
+        assert_eq!(r_tab.preedit[0].text, "▽TypeScript");
+        let r_sp = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::SPACE));
+        assert_eq!(r_sp.candidates[0].surface, "TypeScript");
+        sess.reset();
+
+        // Step 3B: 1-edit English typo correction (when 50k EnglishLexicon is loaded)
+        if !engine.dict.english.is_empty() {
+            for (typo, expected) in [("Gihub", "GitHub"), ("Pytohn", "Python"), ("Typscript", "TypeScript")] {
+                let mut k: Vec<KeyEvent> = typo.chars().map(KeyEvent::char_key).collect();
+                k.push(KeyEvent::special(keysym::SPACE));
+                let (_, r) = type_keys(&mut sess, &mut engine, &k);
+                assert_eq!(r.candidates[0].surface, expected, "typo={typo}, got={:?}", r.candidates);
+                sess.reset();
+            }
+        }
+    }
 }

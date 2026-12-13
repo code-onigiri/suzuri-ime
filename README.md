@@ -11,11 +11,11 @@
 
 | 項目 | 仕様・実測値 |
 | --- | --- |
-| **推論レイテンシ** | p99 **≤ 0.17 ms**（AVX2/FMA INT8/FP32 ニューラルリランカー） |
-| **IPC 往復遅延 (RTT)** | p50 **~50–80 μs** / p99 **< 0.8 ms**（Unix ドメインソケット） |
-| **変換精度（Top-1）** | AJIMEE-SKK Dev **89.10%** / 現代固有名詞 **98.33%** / ボカロ・難読 **97.00%** |
-| **収録辞書規模** | **1,817,227 語**（`.szdk` バイナリ辞書）＋ **587.7 万共起ペア**＋ Ruri-v3 意味ベクトル |
-| **デーモン起動時間** | 約 **350–400 ms**（常駐 1 回のみ、外部 Rust クレート依存ゼロ） |
+| **推論レイテンシ** | p99 **≤ 0.18 ms**（日英衝突 p99 **0.083 ms**・AVX2/FMA INT8/FP32） |
+| **IPC 往復遅延 (RTT)** | p50 **~50 μs** / p99 **< 0.4 ms**（Unix ドメインソケット） |
+| **変換精度（Top-1）** | AJIMEE-SKK Dev **88.50%** / 現代固有名詞 **96.67%** / ボカロ・難読 **97.00%** / **日英衝突 92.94%（Top-3 97.06%）** |
+| **収録辞書規模** | 日本語 **1,817,227 語** (`.szdk`) ＋ **英語 50,295 語＋535 技術表記** (`english_v1.tsv`) ＋ **587.8 万共起** (`colloc_v4.szcl`) |
+| **デーモン起動時間** | 約 **300–350 ms**（常駐 1 回のみ、外部 Rust クレート依存ゼロ） |
 | **設定 GUI** | ネイティブ **Qt6 アプリ (`suzuri-settings`)**（7 タブ・キーキャプチャ・ライブ反映） |
 
 ---
@@ -40,8 +40,11 @@
 - **2 つの入力スタイルを実行時切替（既定 `Ctrl+Shift+M`）**
   - **SKK 派生ハイブリッド (`SkkHybrid`)**: `Shift+英字` または Sticky Shift `;` で `▽` を開始し、送り仮名を含めたまま `Space` で一括文脈変換（従来の明示送り `▽と*る` も併用可能）。
   - **通常 IME 風 (`Standard`)**: シフトなしで未確定入力に入り、長文は自動で複数文節分割。左文節の候補変更に合わせて後続文節をリアルタイムに再リランクします。
-- **Meltype 風の日英シームレス変換（`▽` モード限定・既定 ON）**
-  - モード切替なしで `Shift+G` `oogle` → `Google`、`Shift+T` `ypeScript` → `TypeScript`、`Shift+G` `ithub` → `GitHub`、`Shift+N` `ixos` → `NixOS`、`Shift+V` `s` → `VS` のように、英語・技術語と日本語を同じ変換操作から自然に確定できます。
+- **Meltype 風の日英シームレス変換（`▽` モード限定・v10 統一 NN リランカー）**
+  - 日本語候補と英語候補（50,295 語の頻度付き英語辞書＋535 語の技術・ブランド正規表記）を **`SZSK0009` (v10) ニューラルリランカーで同一スコア空間に統一評価**。
+  - `「試合は完全に」+Make → 負け` vs `「Makefileを実行する」+Make → make`、`「深い」+Ai → 愛` vs `「生成」+Ai → AI`、`「日本」+Go → 語` vs `「並行処理が得意な」+Go → Go` のような日英衝突語を左文脈から自動判別します。
+  - **SymSpell 1-Edit タイポ補正（< 10 μs）**: `Gihub` → `GitHub`、`Typscript` → `TypeScript`、`Pytohn` → `Python`、`Recieve` → `receive`、`Funciton` → `function` を自動補正。
+  - **英語 `Tab` 前方一致補完**: `EnableDynamicCompletion` 有効時は `▽Typesc` + `Tab` → `▽TypeScript` のように日本語・英語ともに前方一致補完に対応。
 - **Shift 単押しによる柔軟な切替（`ShiftTapAction`）**
   - `suzuri ⇔ keyboard-jp` の**双方向トグル**（Fcitx5 グローバルキー監視・他 IM とは非干渉）、`あ ⇔ A` 切替、`SKK ⇔ 通常` 切替を、両 Shift / 左 Shift のみ / 右 Shift のみで設定できます。
 - **全 27 アクション完全カスタムキーマップ**
@@ -90,7 +93,7 @@
 
 ### 方法 1: NixOS Flake（`nixosModules.suzuri`・推奨）
 
-辞書・ニューラルモデル一式（`suzuri-data`、約 172 MB）は GitHub Releases (`v0.1.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
+辞書・ニューラルモデル一式（`suzuri-data`、約 177 MB）は GitHub Releases (`v0.2.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
 
 1. `flake.nix` の `inputs` に追加:
 
@@ -169,9 +172,9 @@ fcitx5-configtool   # 「Suzuri」を追加して利用開始
 必要な依存: `rustc` / `cargo`（1.75+）、`cmake`、`pkg-config`、C++20 コンパイラ、`fcitx5` 開発ヘッダ、`qt6-base` / `qt6-wayland`（`suzuri-settings` 用）、`zstd`。
 
 ```bash
-# 1. 辞書・モデルデータ（約 172 MB）を取得
+# 1. 辞書・モデルデータ（約 177 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
-curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v0.1.0/suzuri-data-v0.1.0.tar.zst \
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v0.2.0/suzuri-data-v0.2.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
 # 2. Pure-Rust デーモン＆シミュレータをビルド（外部クレート依存なし）
@@ -368,6 +371,7 @@ suzuri-server
   [--freq PATH]           N-gram 頻度表（.szng）の明示指定
   [--colloc PATH]         共起テーブル（.szcl）の明示指定
   [--sem PATH]            Ruri-v3 意味ベクトル表（.szsm）の明示指定
+  [--english PATH]        英語頻度辞書・技術表記テーブル（english_v1.tsv）の明示指定
   [--user-dict PATH]      ユーザー辞書パス（既定: ~/.local/share/suzuri-ime/user_dict.utf8.skk）
   [--history PATH]        学習履歴パス（既定: ~/.local/share/suzuri-ime/history.tsv）
   [--romaji-tsv PATH]     カスタムローマ字パス（既定: ~/.config/suzuri-ime/romaji.tsv）
@@ -379,13 +383,14 @@ suzuri-server
 
 ## 同梱データ（`suzuri-data`）
 
-GitHub Releases ([v0.1.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v0.1.0)) で配布している `suzuri-data-v0.1.0.tar.zst`（約 172 MiB）には以下が同梱されています。
+GitHub Releases ([v0.2.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v0.2.0)) で配布している `suzuri-data-v0.2.0.tar.zst`（約 177 MiB）には以下が同梱されています。
 
 | ファイル | 内容 |
 | --- | --- |
 | `merged_v8_modern.szdk` | **1,817,227 語**の高速バイナリ SKK 辞書（現代語・固有名詞・技術語・サブカル/ボカロ難読語強化版） |
-| `colloc_v3.szcl` | **587.7 万ペア**の文脈共起テーブル |
-| `skk_reranker_v9.szsk` | `SZSK0008` ニューラル文脈リランカー重み |
+| `english_v1.tsv` | **50,295 語**の頻度付き英語辞書＋**535 語**の正規技術・ブランド表記（前方補完＆1-Edit タイポ補正用） |
+| `colloc_v4.szcl` | **587.8 万ペア**の文脈共起テーブル（日英バイリンガル共起強化版） |
+| `skk_reranker_v10.szsk` | **`SZSK0009` 日英統一ニューラル文脈リランカー重み**（52 次元 Fusion） |
 | `ngram_v7.szng` | N-gram 頻度統計テーブル |
 | `sem_ruri_v1.szsm` | Ruri-v3 64 次元 INT8 量子化意味ベクトルテーブル |
 

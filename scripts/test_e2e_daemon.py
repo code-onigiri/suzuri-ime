@@ -192,6 +192,28 @@ def main() -> None:
             cli.send_special(sid, KEY_RETURN)
             print(f"[OK] StickyShift ;hello -> {lo_top[:3]} ({r_lo['latency_us']} us)")
 
+            # 3b. v10 Unified Bilingual Collision Disambiguation + 1-Edit Typo Correction!
+            for ctx, raw, expected in [
+                ("今日の試合は完全に", "Make", "負け"),
+                ("Makefileを実行する", "Make", "make"),
+                ("深い信頼と", "Ai", "愛"),
+                ("最新の生成", "Ai", "AI"),
+                ("日本", "Go", "語"),
+                ("並行処理が得意な", "Go", "Go"),
+                ("リポジトリを上げる", "Gihub", "GitHub"),
+                ("型安全な言語の", "Typscript", "TypeScript"),
+                ("機械学習に使う", "Pytohn", "Python"),
+            ]:
+                cli.call({"op": "focus_in", "sid": sid, "surrounding": ctx})
+                for ch in raw:
+                    timed(cli.send_char, sid, ch)
+                rc = timed(cli.send_special, sid, KEY_SPACE)
+                ctop = [c["surface"] for c in rc["candidates"]]
+                assert ctop[0] == expected, f"{ctx}+{raw}: expected {expected}, got {ctop[:5]}"
+                cli.send_special(sid, KEY_ESCAPE)
+                cli.send_special(sid, KEY_ESCAPE)
+                print(f"[OK] v10 Bilingual '{ctx}'+▽{raw} -> {ctop[0]} (top3={ctop[:3]}, {rc['latency_us']} us)")
+
             # 4. Dynamic Date & Numeric (#10)
             cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
             for ch in ";2026nenn":
@@ -251,14 +273,14 @@ def main() -> None:
             for ch in "Boka":
                 cli.send_char(sid, ch)
             cli.send_special(sid, KEY_ESCAPE)
-            # Register `漢字` inside recursive registration using SKK conversion!
-            for ch in "Kanzi":
+            # Register `写真` inside recursive registration using SKK conversion!
+            for ch in "Syasin":
                 cli.send_char(sid, ch)
             cli.send_special(sid, KEY_SPACE)
-            cli.send_special(sid, KEY_RETURN)  # commits `漢字` into reg buffer
+            cli.send_special(sid, KEY_RETURN)  # commits `写真` into reg buffer
             rr_done = cli.send_special(sid, KEY_RETURN)  # finalizes registration!
-            assert rr_done["commit"] == "漢字", rr_done
-            assert user_dict.exists() and "漢字" in user_dict.read_text(encoding="utf-8")
+            assert rr_done["commit"] == "写真", rr_done
+            assert user_dict.exists() and "写真" in user_dict.read_text(encoding="utf-8")
             # Now purge it with `X`!
             for ch in "Suzurix":
                 cli.send_char(sid, ch)

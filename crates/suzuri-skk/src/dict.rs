@@ -12,6 +12,7 @@ use std::path::Path;
 const SZDK_MAGIC: &[u8; 8] = b"SZDK0001";
 
 use crate::colloc::CollocTable;
+use crate::english::EnglishLexicon;
 use crate::freq::FreqTable;
 use crate::sem::SemTable;
 
@@ -22,6 +23,10 @@ pub enum CandidateKind {
     SingleKanji,
     ProperNoun,
     KanaFallback,
+    /// Meltype bilingual English/tech candidate when romaji cannot cleanly form kana.
+    EnglishBroken,
+    /// Meltype bilingual English/tech candidate when Japanese reading also exists.
+    EnglishAmbig,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +34,7 @@ pub enum CandidateSource {
     UserDict,
     SystemDict,
     DomainDict,
+    EnglishDict,
     Fallback,
 }
 
@@ -93,6 +99,7 @@ pub struct SkkDict {
     pub freq: FreqTable,
     pub colloc: CollocTable,
     pub sem: SemTable,
+    pub english: EnglishLexicon,
     pub total_entries: usize,
     pub extra_entries: usize,
     pub label: String,
@@ -228,6 +235,7 @@ impl SkkDict {
             freq: FreqTable::empty(),
             colloc: CollocTable::empty(),
             sem: SemTable::empty(),
+            english: EnglishLexicon::empty(),
             total_entries,
             extra_entries: 0,
             label: path
