@@ -1,22 +1,173 @@
-//! Pure-Rust Japanese Romaji -> Hiragana / Katakana incremental converter.
+//! Pure-Rust Japanese Romaji -> Hiragana / Katakana / Halfwidth-Katakana incremental converter.
 //!
-//! Handles standard Hepburn + Kunrei + SKK conventions:
-//! - Geminate consonants (`tt` -> `っ` + pending `t`, `kk` -> `っ` + `k`, etc.)
-//! - Syllabic `n` (`nn` -> `ん`, `n'` -> `ん`, `n` + consonant != y/n -> `ん` + consonant)
-//! - Small vowels (`la/xa`, `li/xi`, `lu/xu`, `le/xe`, `lo/xo`, `ltu/xtu` -> `っ`)
-//! - Compound yoon & foreign syllables (`kya`, `sha`, `cha`, `tsa`, `fa`, `va`, `wi`, `we`, `thi`, `dhi`, ...)
-//! - Japanese punctuation (`,` -> `、`, `.` -> `。`, `-` -> `ー`, `[` -> `「`, `]` -> `」`, `/` -> `・`)
+//! Features:
+//! - Standard Hepburn + Kunrei + SKK conventions (geminate `っ`, syllabic `ん`, small kana, yoon)
+//! - `z`-prefix symbol input (`zh/zj/zk/zl` -> `←↓↑→`, `z.` -> `…`, `z,` -> `‥`, `z-` -> `〜`,
+//!   `z/` -> `・`, `z[` -> `『`, `z]` -> `』`, `z ` -> `　`)
+//! - Configurable punctuation style (`、。` / `，．` / `、．` / `，。`) + fullwidth `！？（）`
+//! - Half-width katakana conversion (`hira_to_halfwidth_kata` for F8)
+//! - Opt-in AZIK preset (`RomajiPreset::Azik`) and user custom romaji table (`~/.config/suzuri-ime/romaji.tsv`)
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PunctStyle {
+    /// `、` and `。` (default)
+    #[default]
+    Jp,
+    /// `，` and `．`
+    WideCommaPeriod,
+    /// `、` and `．`
+    JpCommaWidePeriod,
+    /// `，` and `。`
+    WideCommaJpPeriod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RomajiPreset {
+    #[default]
+    Standard,
+    /// Opt-in AZIK extended romaji chord preset
+    Azik,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RomajiRules {
+    pub preset: RomajiPreset,
+    pub punct: PunctStyle,
+    /// Sorted custom `(romaji, output)` overrides loaded from `~/.config/suzuri-ime/romaji.tsv`.
+    pub custom: Vec<(String, String)>,
+}
+
+impl RomajiRules {
+    pub fn load_custom_tsv(&mut self, path: &Path) -> usize {
+        self.custom.clear();
+        let Ok(text) = fs::read_to_string(path) else {
+            return 0;
+        };
+        for line in text.lines() {
+            let s = line.trim();
+            if s.is_empty() || s.starts_with('#') {
+                continue;
+            }
+            let parts: Vec<&str> = s.split('\t').collect();
+            if parts.len() >= 2 {
+                let k = parts[0].trim().to_ascii_lowercase();
+                let v = parts[1].trim().to_string();
+                if !k.is_empty() && !v.is_empty() {
+                    self.custom.push((k, v));
+                }
+            }
+        }
+        self.custom.sort_by(|a, b| a.0.cmp(&b.0));
+        self.custom.dedup_by(|a, b| a.0 == b.0);
+        self.custom.len()
+    }
+
+    pub fn exact_match(&self, s: &str) -> Option<&str> {
+        if !self.custom.is_empty() {
+            if let Ok(idx) = self.custom.binary_search_by(|(k, _)| k.as_str().cmp(s)) {
+                return Some(self.custom[idx].1.as_str());
+            }
+        }
+        if self.preset == RomajiPreset::Azik {
+            if let Ok(idx) = AZIK_TABLE.binary_search_by_key(&s, |&(k, _)| k) {
+                return Some(AZIK_TABLE[idx].1);
+            }
+        }
+        ROMAJI_TABLE
+            .binary_search_by_key(&s, |&(k, _)| k)
+            .ok()
+            .map(|i| ROMAJI_TABLE[i].1)
+    }
+
+    pub fn has_prefix(&self, prefix: &str) -> bool {
+        if !self.custom.is_empty() {
+            let idx = self
+                .custom
+                .partition_point(|(k, _)| k.as_str() < prefix);
+            if self
+                .custom
+                .get(idx)
+                .map(|(k, _)| k.starts_with(prefix))
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        if self.preset == RomajiPreset::Azik {
+            let idx = AZIK_TABLE.partition_point(|&(k, _)| k < prefix);
+            if AZIK_TABLE
+                .get(idx)
+                .map(|&(k, _)| k.starts_with(prefix))
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        let idx = ROMAJI_TABLE.partition_point(|&(k, _)| k < prefix);
+        ROMAJI_TABLE
+            .get(idx)
+            .map(|&(k, _)| k.starts_with(prefix))
+            .unwrap_or(false)
+    }
+
+    pub fn punct_match(&self, c: char) -> Option<&'static str> {
+        match c {
+            ',' => Some(match self.punct {
+                PunctStyle::Jp | PunctStyle::JpCommaWidePeriod => "、",
+                PunctStyle::WideCommaPeriod | PunctStyle::WideCommaJpPeriod => "，",
+            }),
+            '.' => Some(match self.punct {
+                PunctStyle::Jp | PunctStyle::WideCommaJpPeriod => "。",
+                PunctStyle::WideCommaPeriod | PunctStyle::JpCommaWidePeriod => "．",
+            }),
+            '-' => Some("ー"),
+            '[' => Some("「"),
+            ']' => Some("」"),
+            '!' => Some("！"),
+            '?' => Some("？"),
+            '(' => Some("（"),
+            ')' => Some("）"),
+            '~' => Some("〜"),
+            _ => None,
+        }
+    }
+}
+
+pub fn default_custom_romaji_path() -> PathBuf {
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("suzuri-ime").join("romaji.tsv");
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join(".config/suzuri-ime/romaji.tsv");
+        }
+    }
+    PathBuf::from("romaji.tsv")
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct RomajiBuffer {
     pending: String,
+    /// Set to true if any non-`n` ASCII alphabetic consonant was dropped as invalid Japanese romaji
+    /// (used by Meltype-style bilingual `▽` mode to detect English words like `TypeScript`, `Google`, `Rust`).
+    dropped_alpha: bool,
 }
 
 impl RomajiBuffer {
     pub fn new() -> Self {
         Self {
             pending: String::new(),
+            dropped_alpha: false,
         }
+    }
+
+    pub fn had_dropped_alpha(&self) -> bool {
+        self.dropped_alpha
     }
 
     pub fn pending(&self) -> &str {
@@ -29,9 +180,9 @@ impl RomajiBuffer {
 
     pub fn clear(&mut self) {
         self.pending.clear();
+        self.dropped_alpha = false;
     }
 
-    /// Pop the last character from pending romaji; returns true if anything was removed.
     pub fn pop_char(&mut self) -> bool {
         self.pending.pop().is_some()
     }
@@ -45,7 +196,7 @@ impl RomajiBuffer {
         String::new()
     }
 
-    /// Flush everything remaining (converts trailing `n` -> `ん`, drops/emits other raw ASCII).
+    /// Flush everything remaining (converts trailing `n` -> `ん`, emits other raw ASCII).
     pub fn flush_all(&mut self) -> String {
         if self.pending.is_empty() {
             return String::new();
@@ -60,23 +211,27 @@ impl RomajiBuffer {
         out
     }
 
-    /// Feed one ASCII character (already lowercased for romaji) and return newly committed hiragana.
+    /// Convenience push with default `RomajiRules`.
     pub fn push_char(&mut self, ch: char) -> String {
+        self.push_char_with(&RomajiRules::default(), ch)
+    }
+
+    /// Feed one ASCII character (already lowercased for romaji) using `rules`.
+    pub fn push_char_with(&mut self, rules: &RomajiRules, ch: char) -> String {
         let mut out = String::new();
 
-        // Special case: pending "n" followed by non-vowel/non-y/non-n commits "ん" first.
+        // Pending "n" followed by non-vowel/non-y/non-n commits "ん" first (unless AZIK/custom rule starts with "n" + ch)
         if self.pending == "n" {
-            if ch == '\'' {
+            let probe = format!("n{ch}");
+            if ch == '\'' || ch == 'n' {
                 self.pending.clear();
                 out.push('ん');
                 return out;
             }
-            if ch == 'n' {
-                self.pending.clear();
-                out.push('ん');
-                return out;
-            }
-            if !matches!(ch, 'a' | 'i' | 'u' | 'e' | 'o' | 'y') {
+            if !matches!(ch, 'a' | 'i' | 'u' | 'e' | 'o' | 'y')
+                && rules.exact_match(&probe).is_none()
+                && !rules.has_prefix(&probe)
+            {
                 self.pending.clear();
                 out.push('ん');
             }
@@ -84,68 +239,70 @@ impl RomajiBuffer {
 
         // Direct Japanese punctuation when pending is empty
         if self.pending.is_empty() {
-            if let Some(p) = punct_match(ch) {
+            if let Some(p) = rules.punct_match(ch) {
                 out.push_str(p);
                 return out;
             }
         }
 
-        // Geminate consonant (っ): same consonant repeated (excluding 'n' handled above, vowels, symbols)
+        // Geminate consonant (っ): same consonant repeated (excluding 'n' and sequences explicitly matched in rules)
         if self.pending.len() == 1 {
             let prev = self.pending.chars().next().unwrap();
             if prev == ch && is_geminate_consonant(ch) {
-                out.push('っ');
-                // keep `self.pending` as single consonant `ch`
-                return out;
+                let probe = format!("{prev}{ch}");
+                if rules.exact_match(&probe).is_none() && !rules.has_prefix(&probe) {
+                    out.push('っ');
+                    return out;
+                }
             }
         }
 
         self.pending.push(ch);
 
-        // Try exact match, then longest valid prefix, otherwise drop unmatchable prefix
         loop {
             if self.pending.is_empty() {
                 break;
             }
-            if let Some(kana) = exact_match(&self.pending) {
+            if let Some(kana) = rules.exact_match(&self.pending) {
                 out.push_str(kana);
                 self.pending.clear();
                 break;
             }
-            if has_prefix(&self.pending) {
+            if rules.has_prefix(&self.pending) {
                 break;
             }
-            // No table entry starts with `self.pending`:
-            // check if pending starts with `n` + something (e.g. "n," -> "ん、" handled above, or "xn" etc.)
             if self.pending.len() == 1 {
-                // Single non-romaji char (like digit or symbol)
-                if let Some(p) = punct_match(self.pending.chars().next().unwrap()) {
+                let c0 = self.pending.chars().next().unwrap();
+                if let Some(p) = rules.punct_match(c0) {
                     out.push_str(p);
                 } else {
-                    out.push_str(&self.pending);
+                    out.push(c0);
                 }
                 self.pending.clear();
                 break;
             }
-            // Drop oldest char (emitting it if punctuation/passthrough), retry with suffix
             let first = self.pending.remove(0);
             if first == 'n' {
                 out.push('ん');
-            } else if !first.is_ascii_alphabetic() {
-                if let Some(p) = punct_match(first) {
+            } else if first.is_ascii_alphabetic() {
+                self.dropped_alpha = true;
+            } else {
+                if let Some(p) = rules.punct_match(first) {
                     out.push_str(p);
                 } else {
                     out.push(first);
                 }
             }
-            // Also re-check geminate after trimming
             if self.pending.len() == 2 {
                 let mut cs = self.pending.chars();
                 let a = cs.next().unwrap();
                 let b = cs.next().unwrap();
                 if a == b && is_geminate_consonant(a) {
-                    out.push('っ');
-                    self.pending.remove(0);
+                    let probe = format!("{a}{b}");
+                    if rules.exact_match(&probe).is_none() && !rules.has_prefix(&probe) {
+                        out.push('っ');
+                        self.pending.remove(0);
+                    }
                 }
             }
         }
@@ -190,6 +347,109 @@ pub fn ascii_to_fullwidth(s: &str) -> String {
         .collect()
 }
 
+/// Convert Hiragana / fullwidth Katakana / Japanese punctuation to Halfwidth Katakana (for F8).
+pub fn hira_to_halfwidth_kata(s: &str) -> String {
+    let kata = hira_to_kata(s);
+    let mut out = String::with_capacity(kata.len());
+    for c in kata.chars() {
+        let mapped = match c {
+            'ァ' => "ｧ",
+            'ィ' => "ｨ",
+            'ゥ' => "ｩ",
+            'ェ' => "ｪ",
+            'ォ' => "ｫ",
+            'ャ' => "ｬ",
+            'ュ' => "ｭ",
+            'ョ' => "ｮ",
+            'ッ' => "ｯ",
+            'ー' => "ｰ",
+            'ア' => "ｱ",
+            'イ' => "ｲ",
+            'ウ' => "ｳ",
+            'エ' => "ｴ",
+            'オ' => "ｵ",
+            'カ' => "ｶ",
+            'キ' => "ｷ",
+            'ク' => "ｸ",
+            'ケ' => "ｹ",
+            'コ' => "ｺ",
+            'サ' => "ｻ",
+            'シ' => "ｼ",
+            'ス' => "ｽ",
+            'セ' => "ｾ",
+            'ソ' => "ｿ",
+            'タ' => "ﾀ",
+            'チ' => "ﾁ",
+            'ツ' => "ﾂ",
+            'テ' => "ﾃ",
+            'ト' => "ﾄ",
+            'ナ' => "ﾅ",
+            'ニ' => "ﾆ",
+            'ヌ' => "ﾇ",
+            'ネ' => "ﾈ",
+            'ノ' => "ﾉ",
+            'ハ' => "ﾊ",
+            'ヒ' => "ﾋ",
+            'フ' => "ﾌ",
+            'ヘ' => "ﾍ",
+            'ホ' => "ﾎ",
+            'マ' => "ﾏ",
+            'ミ' => "ﾐ",
+            'ム' => "ﾑ",
+            'メ' => "ﾒ",
+            'モ' => "ﾓ",
+            'ヤ' => "ﾔ",
+            'ユ' => "ﾕ",
+            'ヨ' => "ﾖ",
+            'ラ' => "ﾗ",
+            'リ' => "ﾘ",
+            'ル' => "ﾙ",
+            'レ' => "ﾚ",
+            'ロ' => "ﾛ",
+            'ワ' => "ﾜ",
+            'ヲ' => "ｦ",
+            'ン' => "ﾝ",
+            'ガ' => "ｶﾞ",
+            'ギ' => "ｷﾞ",
+            'グ' => "ｸﾞ",
+            'ゲ' => "ｹﾞ",
+            'ゴ' => "ｺﾞ",
+            'ザ' => "ｻﾞ",
+            'ジ' => "ｼﾞ",
+            'ズ' => "ｽﾞ",
+            'ゼ' => "ｾﾞ",
+            'ゾ' => "ｿﾞ",
+            'ダ' => "ﾀﾞ",
+            'ヂ' => "ﾁﾞ",
+            'ヅ' => "ﾂﾞ",
+            'デ' => "ﾃﾞ",
+            'ド' => "ﾄﾞ",
+            'バ' => "ﾊﾞ",
+            'ビ' => "ﾋﾞ",
+            'ブ' => "ﾌﾞ",
+            'ベ' => "ﾍﾞ",
+            'ボ' => "ﾎﾞ",
+            'パ' => "ﾊﾟ",
+            'ピ' => "ﾋﾟ",
+            'プ' => "ﾌﾟ",
+            'ペ' => "ﾍﾟ",
+            'ポ' => "ﾎﾟ",
+            'ヴ' => "ｳﾞ",
+            '。' => "｡",
+            '「' => "｢",
+            '」' => "｣",
+            '、' => "､",
+            '・' => "･",
+            other => {
+                out.push(other);
+                continue;
+            }
+        };
+        out.push_str(mapped);
+    }
+    out
+}
+
 fn is_geminate_consonant(c: char) -> bool {
     matches!(
         c,
@@ -198,18 +458,134 @@ fn is_geminate_consonant(c: char) -> bool {
     )
 }
 
-fn punct_match(c: char) -> Option<&'static str> {
-    match c {
-        ',' => Some("、"),
-        '.' => Some("。"),
-        '-' => Some("ー"),
-        '[' => Some("「"),
-        ']' => Some("」"),
-        _ => None,
-    }
-}
+// Opt-in AZIK chord table (sorted). Only active when `RomajiPreset::Azik` is selected.
+const AZIK_TABLE: &[(&str, &str)] = &[
+    ("bd", "べん"),
+    ("bh", "ぶう"),
+    ("bj", "ぶん"),
+    ("bk", "びん"),
+    ("bl", "ぼん"),
+    ("bn", "ばん"),
+    ("bp", "びょう"),
+    ("bq", "ばい"),
+    ("bz", "ばん"),
+    ("dd", "でん"),
+    ("dj", "づん"),
+    ("dk", "ぢん"),
+    ("dl", "どん"),
+    ("dn", "だん"),
+    ("dq", "だい"),
+    ("dz", "だん"),
+    ("gd", "げん"),
+    ("gh", "ぐう"),
+    ("gj", "ぐん"),
+    ("gk", "ぎん"),
+    ("gl", "ごん"),
+    ("gn", "がん"),
+    ("gp", "ぎょう"),
+    ("gq", "がい"),
+    ("gz", "がん"),
+    ("hd", "へん"),
+    ("hf", "ふ"),
+    ("hh", "ふう"),
+    ("hj", "ふん"),
+    ("hk", "ひん"),
+    ("hl", "ほん"),
+    ("hn", "はん"),
+    ("hp", "ひょう"),
+    ("hq", "はい"),
+    ("hz", "はん"),
+    ("jd", "じぇん"),
+    ("jj", "じゅん"),
+    ("jk", "じん"),
+    ("jl", "じょん"),
+    ("jn", "じゃん"),
+    ("jp", "じょう"),
+    ("jq", "じゃい"),
+    ("kd", "けん"),
+    ("kf", "き"),
+    ("kh", "くう"),
+    ("kj", "くん"),
+    ("kk", "きん"),
+    ("kl", "こん"),
+    ("kn", "かん"),
+    ("kp", "きょう"),
+    ("kq", "かい"),
+    ("kz", "かん"),
+    ("md", "めん"),
+    ("mh", "むう"),
+    ("mj", "むん"),
+    ("mk", "みん"),
+    ("ml", "もん"),
+    ("mn", "まん"),
+    ("mp", "みょう"),
+    ("mq", "まい"),
+    ("mz", "まん"),
+    ("nd", "ねん"),
+    ("nh", "ぬう"),
+    ("nj", "ぬん"),
+    ("nk", "にん"),
+    ("nl", "のん"),
+    ("np", "にょう"),
+    ("nq", "ない"),
+    ("nz", "なん"),
+    ("pd", "ぺん"),
+    ("ph", "ぷう"),
+    ("pj", "ぷん"),
+    ("pk", "ぴん"),
+    ("pl", "ぽん"),
+    ("pn", "ぱん"),
+    ("pp", "ぴょう"),
+    ("pq", "ぱい"),
+    ("pz", "ぱん"),
+    ("rd", "れん"),
+    ("rh", "るう"),
+    ("rj", "るん"),
+    ("rk", "りん"),
+    ("rl", "ろん"),
+    ("rn", "らん"),
+    ("rp", "りょう"),
+    ("rq", "らい"),
+    ("rz", "らん"),
+    ("sd", "せん"),
+    ("sh", "すう"),
+    ("sj", "すん"),
+    ("sk", "しん"),
+    ("sl", "そん"),
+    ("sn", "さん"),
+    ("sp", "しょう"),
+    ("sq", "さい"),
+    ("sz", "さん"),
+    ("td", "てん"),
+    ("th", "つう"),
+    ("tj", "つん"),
+    ("tk", "ちん"),
+    ("tl", "とん"),
+    ("tn", "たん"),
+    ("tp", "ちょう"),
+    ("tq", "たい"),
+    ("tz", "たん"),
+    ("wd", "うぇん"),
+    ("wj", "うん"),
+    ("wk", "うぃん"),
+    ("wl", "うぉん"),
+    ("wn", "わん"),
+    ("wq", "わい"),
+    ("wz", "わん"),
+    ("yd", "いぇん"),
+    ("yj", "ゆん"),
+    ("yl", "よん"),
+    ("yn", "やん"),
+    ("yp", "よう"),
+    ("yq", "やい"),
+    ("yz", "やん"),
+    ("zd", "ぜん"),
+    ("zn", "ざん"),
+    ("zp", "ぞう"),
+    ("zq", "ざい"),
+];
 
-// Sorted romaji -> hiragana table for O(log N) exact and prefix lookup.
+// Sorted romaji + z-symbol table for O(log N) exact and prefix lookup.
 const ROMAJI_TABLE: &[(&str, &str)] = &[
     ("a", "あ"),
     ("ba", "ば"),
@@ -484,9 +860,20 @@ const ROMAJI_TABLE: &[(&str, &str)] = &[
     ("yi", "い"),
     ("yo", "よ"),
     ("yu", "ゆ"),
+    ("z ", "　"),
+    ("z,", "‥"),
+    ("z-", "〜"),
+    ("z.", "…"),
+    ("z/", "・"),
+    ("z[", "『"),
+    ("z]", "』"),
     ("za", "ざ"),
     ("ze", "ぜ"),
+    ("zh", "←"),
     ("zi", "じ"),
+    ("zj", "↓"),
+    ("zk", "↑"),
+    ("zl", "→"),
     ("zo", "ぞ"),
     ("zu", "ず"),
     ("zya", "じゃ"),
@@ -496,60 +883,43 @@ const ROMAJI_TABLE: &[(&str, &str)] = &[
     ("zyu", "じゅ"),
 ];
 
-fn exact_match(s: &str) -> Option<&'static str> {
-    ROMAJI_TABLE
-        .binary_search_by_key(&s, |&(k, _)| k)
-        .ok()
-        .map(|i| ROMAJI_TABLE[i].1)
-}
-
-fn has_prefix(prefix: &str) -> bool {
-    let idx = ROMAJI_TABLE.partition_point(|&(k, _)| k < prefix);
-    ROMAJI_TABLE
-        .get(idx)
-        .map(|&(k, _)| k.starts_with(prefix))
-        .unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn conv(input: &str) -> String {
+    fn conv_with(rules: &RomajiRules, input: &str) -> String {
         let mut r = RomajiBuffer::new();
         let mut out = String::new();
         for ch in input.chars() {
-            out.push_str(&r.push_char(ch));
+            out.push_str(&r.push_char_with(rules, ch));
         }
         out.push_str(&r.flush_all());
         out
     }
 
     #[test]
-    fn romaji_table_is_strictly_sorted() {
+    fn romaji_and_azik_tables_are_strictly_sorted() {
         for w in ROMAJI_TABLE.windows(2) {
-            assert!(
-                w[0].0 < w[1].0,
-                "ROMAJI_TABLE not sorted: {:?} >= {:?}",
-                w[0].0,
-                w[1].0
-            );
+            assert!(w[0].0 < w[1].0, "ROMAJI_TABLE not sorted: {:?} >= {:?}", w[0].0, w[1].0);
+        }
+        for w in AZIK_TABLE.windows(2) {
+            assert!(w[0].0 < w[1].0, "AZIK_TABLE not sorted: {:?} >= {:?}", w[0].0, w[1].0);
         }
     }
 
     #[test]
-    fn standard_hepburn_kunrei_geminate_and_n() {
-        assert_eq!(conv("konnnitiha"), "こんにちは");
-        assert_eq!(conv("konnitiha"), "こんいちは");
-        assert_eq!(conv("kantan"), "かんたん");
-        assert_eq!(conv("shinkansen"), "しんかんせん");
-        assert_eq!(conv("katta"), "かった");
-        assert_eq!(conv("maccha"), "まっちゃ");
-        assert_eq!(conv("hatsunemiku"), "はつねみく");
-        assert_eq!(conv("botti"), "ぼっち");
-        assert_eq!(conv("kan'i"), "かんい");
-        assert_eq!(conv("fuxtu"), "ふっ");
-        assert_eq!(conv("thi-syatu"), "てぃーしゃつ");
-        assert_eq!(conv("nihongo,suge-."), "にほんご、すげー。");
+    fn standard_z_symbols_punct_halfwidth_and_azik() {
+        let std = RomajiRules::default();
+        assert_eq!(conv_with(&std, "konnnitiha"), "こんにちは");
+        assert_eq!(conv_with(&std, "zhzjzkzlz.z,z-z/z[z]"), "←↓↑→…‥〜・『』");
+        assert_eq!(hira_to_halfwidth_kata("すずり・ぱぴぷ"), "ｽｽﾞﾘ･ﾊﾟﾋﾟﾌﾟ");
+
+        let mut wide = RomajiRules::default();
+        wide.punct = PunctStyle::WideCommaPeriod;
+        assert_eq!(conv_with(&wide, "a,i."), "あ，い．");
+
+        let mut azik = RomajiRules::default();
+        azik.preset = RomajiPreset::Azik;
+        assert_eq!(conv_with(&azik, "knkjkp"), "かんくんきょう");
     }
 }

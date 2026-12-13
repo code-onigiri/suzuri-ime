@@ -63,7 +63,6 @@ bool SuzuriClient::trySpawnServer() {
 
     pid_t pid = ::fork();
     if (pid == 0) {
-        // Double-fork so fcitx5 never creates a zombie process
         ::setsid();
         pid_t pid2 = ::fork();
         if (pid2 == 0) {
@@ -87,7 +86,7 @@ bool SuzuriClient::ensureConnected() {
         }
         struct timeval tv;
         tv.tv_sec = 0;
-        tv.tv_usec = 500000; // 500 ms safety timeout so Fcitx5 never hangs
+        tv.tv_usec = 500000;
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -145,7 +144,6 @@ bool SuzuriClient::roundTrip(const std::string &jsonLine, std::string &replyLine
             continue;
         }
 
-        // Read until '\n'
         while (true) {
             auto nl = readBuf_.find('\n');
             if (nl != std::string::npos) {
@@ -189,6 +187,10 @@ bool SuzuriClient::parseServerResponse(const std::string &line, ServerResponse &
             if (!sc.parseBool(out.handled)) return false;
         } else if (key == "commit") {
             if (!sc.parseString(out.commit)) return false;
+        } else if (key == "delete_surrounding_chars") {
+            int64_t v = 0;
+            if (!sc.parseInt(v)) return false;
+            out.deleteSurroundingChars = static_cast<int>(v);
         } else if (key == "cursor_pos") {
             int64_t v = 0;
             if (!sc.parseInt(v)) return false;
@@ -336,14 +338,55 @@ bool SuzuriClient::sendReset(uint64_t sid) {
     return roundTrip(os.str(), reply);
 }
 
-bool SuzuriClient::sendConfig(const std::string &style, const std::string &stickyShift,
-                              int pageSize, bool showAnnotations) {
+bool SuzuriClient::sendConfig(const ClientConfigPayload &cfg) {
     std::ostringstream os;
-    os << "{\"op\":\"config\",\"style\":\"" << jsonEscape(style) << "\",\"sticky_shift\":\""
-       << jsonEscape(stickyShift) << "\",\"page_size\":" << pageSize
-       << ",\"show_annotations\":" << (showAnnotations ? "true" : "false") << "}";
+    os << "{\"op\":\"config\",\"style\":\"" << jsonEscape(cfg.style)
+       << "\",\"sticky_shift\":\"" << jsonEscape(cfg.stickyShift)
+       << "\",\"page_size\":" << cfg.pageSize
+       << ",\"show_annotations\":" << (cfg.showAnnotations ? "true" : "false")
+       << ",\"select_keys\":\"" << jsonEscape(cfg.selectKeys)
+       << "\",\"punct_style\":\"" << jsonEscape(cfg.punctStyle)
+       << "\",\"romaji_preset\":\"" << jsonEscape(cfg.romajiPreset)
+       << "\",\"dynamic_completion\":" << (cfg.dynamicCompletion ? "true" : "false")
+       << ",\"bilingual_shift\":" << (cfg.bilingualShift ? "true" : "false") << "}";
     std::string reply;
     return roundTrip(os.str(), reply);
+}
+
+bool SuzuriClient::sendSetStyle(uint64_t sid, const std::string &style,
+                                std::string &modeLabelOut) {
+    std::ostringstream os;
+    os << "{\"op\":\"set_style\",\"sid\":" << sid << ",\"style\":\"" << jsonEscape(style) << "\"}";
+    std::string reply;
+    if (!roundTrip(os.str(), reply)) {
+        return false;
+    }
+    ServerResponse resp;
+    if (parseServerResponse(reply, resp) && resp.ok) {
+        modeLabelOut = resp.modeLabel;
+        return true;
+    }
+    return false;
+}
+
+bool SuzuriClient::sendSetMode(uint64_t sid, const std::string &mode, std::string &modeLabelOut) {
+    std::ostringstream os;
+    os << "{\"op\":\"set_mode\",\"sid\":" << sid << ",\"mode\":\"" << jsonEscape(mode) << "\"}";
+    std::string reply;
+    if (!roundTrip(os.str(), reply)) {
+        return false;
+    }
+    ServerResponse resp;
+    if (parseServerResponse(reply, resp) && resp.ok) {
+        modeLabelOut = resp.modeLabel;
+        return true;
+    }
+    return false;
+}
+
+bool SuzuriClient::sendReloadDict() {
+    std::string reply;
+    return roundTrip("{\"op\":\"reload_dict\"}", reply);
 }
 
 } // namespace suzuri

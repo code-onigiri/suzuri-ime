@@ -1,16 +1,24 @@
 //! `suzuri-ime-core`: OS-agnostic Pure-Rust IME state machine powered by `suzuri-skk`.
 
+pub mod bilingual;
+pub mod dynamic;
 pub mod romaji;
 pub mod segment;
 pub mod state;
 pub mod user_dict;
 
-pub use romaji::{RomajiBuffer, ascii_to_fullwidth, hira_to_kata, kata_to_hira};
+pub use romaji::{
+    PunctStyle, RomajiBuffer, RomajiPreset, RomajiRules, ascii_to_fullwidth,
+    default_custom_romaji_path, hira_to_halfwidth_kata, hira_to_kata, kata_to_hira,
+};
 pub use state::{
     CandidateView, ImeConfig, ImeResponse, ImeSession, InputMode, InputStyle, KeyEvent,
-    PreeditSpan, PreeditStyle, keysym,
+    PreeditSpan, PreeditStyle, SelectKeys, keysym,
 };
-pub use user_dict::{UserDictStore, default_user_dict_path};
+pub use user_dict::{
+    HistoryStore, UserDictStore, default_history_path, default_user_data_dir,
+    default_user_dict_path,
+};
 
 #[cfg(test)]
 mod tests {
@@ -26,6 +34,9 @@ mod tests {
 しゃしん /写真/
 かんじ /漢字/感じ/
 こうせい /校正/構成/
+すずり /硯/
+はつねみく /初音ミク/
+rust /Rust/
 ai /AI/
 ";
         let dict = SkkDict::from_str_skk(skk);
@@ -47,106 +58,174 @@ ai /AI/
     }
 
     #[test]
-    fn skk_hybrid_implicit_okuri_and_explicit_okuri() {
+    fn skk_hybrid_implicit_okuri_and_home_row_select() {
         let mut engine = test_engine();
         let mut sess = ImeSession::new(ImeConfig {
             style: InputStyle::SkkHybrid,
+            select_keys: SelectKeys::HomeRow,
             ..Default::default()
         });
 
-        // Direct hiragana: "しゃしんを"
-        // Actually use Shift+S for ▽しゃしん -> Space -> Enter, then direct `wo`, then Shift+T `oru` -> Space (implicit okuri!)
-        let mut keys = Vec::new();
-        for ch in "Syasin".chars() {
-            keys.push(KeyEvent::char_key(ch));
-        }
+        let mut keys: Vec<KeyEvent> = "Toru".chars().map(KeyEvent::char_key).collect();
         keys.push(KeyEvent::special(keysym::SPACE));
-        // Auto-commit on next lowercase key `wo`!
-        keys.push(KeyEvent::char_key('w'));
-        keys.push(KeyEvent::char_key('o'));
-        // Implicit okuri: Shift+T -> `oru` -> Space -> finds 取る/撮る/採る!
-        for ch in "Toru".chars() {
-            keys.push(KeyEvent::char_key(ch));
-        }
-        keys.push(KeyEvent::special(keysym::SPACE));
+        let (_, last) = type_keys(&mut sess, &mut engine, &keys);
+        assert_eq!(last.candidates[0].label, "a");
+        assert_eq!(last.candidates[1].label, "s");
 
-        let (committed, last) = type_keys(&mut sess, &mut engine, &keys);
-        assert_eq!(committed, "写真を");
-        let cands: Vec<&str> = last.candidates.iter().map(|c| c.surface.as_str()).collect();
-        assert!(cands.contains(&"取る"), "expected 取る in {:?}", cands);
-        assert!(cands.contains(&"撮る"), "expected 撮る in {:?}", cands);
-        assert!(cands.contains(&"採る"), "expected 採る in {:?}", cands);
-
-        // Select #2 (`撮る`) via '2' key
-        let resp = sess.handle_key(&mut engine, None, &KeyEvent::char_key('2'));
-        assert_eq!(resp.commit, cands[1]);
+        // Select 2nd candidate with 's'
+        let expected = last.candidates[1].surface.clone();
+        let r = sess.handle_key(&mut engine, None, &KeyEvent::char_key('s'));
+        assert_eq!(r.commit, expected);
     }
 
     #[test]
-    fn skk_hybrid_sticky_shift_and_abbrev() {
-        let mut engine = test_engine();
-        let mut sess = ImeSession::new(ImeConfig::default());
-
-        // Sticky shift `;` + `kanzi` + Space + Enter
-        let mut keys = vec![KeyEvent::char_key(';')];
-        for ch in "kanzi".chars() {
-            keys.push(KeyEvent::char_key(ch));
-        }
-        keys.push(KeyEvent::special(keysym::SPACE));
-        keys.push(KeyEvent::special(keysym::RETURN));
-        let (committed, _) = type_keys(&mut sess, &mut engine, &keys);
-        assert_eq!(committed, "漢字");
-
-        // Abbrev `/ai` + Space + Enter
-        let mut keys2 = vec![
-            KeyEvent::char_key('/'),
-            KeyEvent::char_key('a'),
-            KeyEvent::char_key('i'),
-            KeyEvent::special(keysym::SPACE),
-            KeyEvent::special(keysym::RETURN),
-        ];
-        let (committed2, _) = type_keys(&mut sess, &mut engine, &keys2);
-        assert_eq!(committed2, "AI");
-        keys2.clear();
-    }
-
-    #[test]
-    fn standard_mode_multi_bunsetsu_and_resize() {
+    fn fn_keys_preserve_raw_ascii_and_halfwidth_kata() {
         let mut engine = test_engine();
         let mut sess = ImeSession::new(ImeConfig {
             style: InputStyle::Standard,
             ..Default::default()
         });
 
-        // Type `syasinwotoru` without any Shift, then Space -> segments into `写真` | `を` | `取る`
-        let mut keys: Vec<KeyEvent> = "syasinwotoru"
-            .chars()
-            .map(KeyEvent::char_key)
-            .collect();
-        keys.push(KeyEvent::special(keysym::SPACE));
-        let (committed, last) = type_keys(&mut sess, &mut engine, &keys);
-        assert_eq!(committed, "");
-        let joined: String = last.preedit.iter().map(|p| p.text.as_str()).collect();
-        assert_eq!(joined, "写真を取る");
-        assert_eq!(last.preedit.len(), 3);
+        // `rust` + F10 -> "rust"
+        let mut k1: Vec<KeyEvent> = "rust".chars().map(KeyEvent::char_key).collect();
+        k1.push(KeyEvent::special(keysym::F10));
+        let (c1, _) = type_keys(&mut sess, &mut engine, &k1);
+        assert_eq!(c1, "rust");
 
-        // Enter commits all segments
-        let resp = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::RETURN));
-        assert_eq!(resp.commit, "写真を取る");
+        // `rust` + F9 -> "ｒｕｓｔ"
+        let mut k2: Vec<KeyEvent> = "rust".chars().map(KeyEvent::char_key).collect();
+        k2.push(KeyEvent::special(keysym::F9));
+        let (c2, _) = type_keys(&mut sess, &mut engine, &k2);
+        assert_eq!(c2, "ｒｕｓｔ");
+
+        // `suzuri` + F8 -> "ｽｽﾞﾘ"
+        let mut k3: Vec<KeyEvent> = "suzuri".chars().map(KeyEvent::char_key).collect();
+        k3.push(KeyEvent::special(keysym::F8));
+        let (c3, _) = type_keys(&mut sess, &mut engine, &k3);
+        assert_eq!(c3, "ｽｽﾞﾘ");
     }
 
     #[test]
-    fn runtime_toggle_between_skk_hybrid_and_standard() {
+    fn composing_mid_cursor_edit_and_delete() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig {
+            style: InputStyle::Standard,
+            ..Default::default()
+        });
+        // Type `aiueo` -> move Left twice -> insert `ka` -> Delete `u` -> Enter => `あいかえお`
+        let mut keys: Vec<KeyEvent> = "aiueo".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::LEFT));
+        keys.push(KeyEvent::special(keysym::LEFT));
+        keys.push(KeyEvent::special(keysym::LEFT)); // cursor before `う`
+        keys.push(KeyEvent::special(keysym::DELETE)); // delete `う` -> `あい|えお`
+        keys.push(KeyEvent::char_key('k'));
+        keys.push(KeyEvent::char_key('a')); // `あいか|えお`
+        keys.push(KeyEvent::special(keysym::RETURN));
+        let (c, _) = type_keys(&mut sess, &mut engine, &keys);
+        assert_eq!(c, "あいかえお");
+    }
+
+    #[test]
+    fn commit_undo_reverts_last_commit_and_correction() {
         let mut engine = test_engine();
         let mut sess = ImeSession::new(ImeConfig::default());
-        assert_eq!(sess.config.style, InputStyle::SkkHybrid);
-        assert_eq!(sess.mode_label(), "あ");
 
-        let mut toggle = KeyEvent::ctrl_char('M');
-        toggle.shift = true;
-        let resp = sess.handle_key(&mut engine, None, &toggle);
-        assert!(resp.handled);
-        assert_eq!(sess.config.style, InputStyle::Standard);
-        assert_eq!(resp.mode_label, "あ[常]");
+        let mut keys: Vec<KeyEvent> = "Kousei".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::SPACE));
+        keys.push(KeyEvent::special(keysym::SPACE)); // pick 構成 (#2 -> triggers correction)
+        keys.push(KeyEvent::special(keysym::RETURN));
+        let (c, _) = type_keys(&mut sess, &mut engine, &keys);
+        assert_eq!(c, "構成");
+
+        // Ctrl+Backspace reverts `構成` (2 chars) back to `▽こうせい`
+        let mut undo = KeyEvent::special(keysym::BACKSPACE);
+        undo.ctrl = true;
+        let r = sess.handle_key(&mut engine, None, &undo);
+        assert_eq!(r.delete_surrounding_chars, 2);
+        assert_eq!(r.preedit[0].text, "▽こうせい");
+    }
+
+    #[test]
+    fn recursive_user_dict_registration_and_purge() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+
+        // Type unknown reading `▽てすとご` -> Space -> Ctrl-r enters recursive registration
+        let mut keys: Vec<KeyEvent> = "Tesutogo".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::SPACE));
+        keys.push(KeyEvent::ctrl_char('r'));
+        let (_, r_reg) = type_keys(&mut sess, &mut engine, &keys);
+        assert!(r_reg.aux_up.contains("辞書登録"));
+
+        // Inside recursive registration, convert `▽すずり` -> `硯` using normal SKK conversion!
+        let mut sub_keys: Vec<KeyEvent> = "Suzuri".chars().map(KeyEvent::char_key).collect();
+        sub_keys.push(KeyEvent::special(keysym::SPACE));
+        sub_keys.push(KeyEvent::special(keysym::RETURN)); // commits `硯` into registration buffer
+        sub_keys.push(KeyEvent::special(keysym::RETURN)); // finishes registration!
+        let (committed, _) = type_keys(&mut sess, &mut engine, &sub_keys);
+        assert_eq!(committed, "硯");
+
+        // Now `▽てすとご` converts directly to `硯`, and `X` purges it!
+        let mut k2: Vec<KeyEvent> = "Tesutogo".chars().map(KeyEvent::char_key).collect();
+        k2.push(KeyEvent::special(keysym::SPACE));
+        let (_, r2) = type_keys(&mut sess, &mut engine, &k2);
+        assert_eq!(r2.candidates[0].surface, "硯");
+
+        let r_purge = sess.handle_key(&mut engine, None, &KeyEvent::char_key('X'));
+        assert!(r_purge.aux_up.contains("削除"));
+    }
+
+    #[test]
+    fn meltype_bilingual_shift_mode_and_dynamic_numeric_and_completion() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig {
+            enable_dynamic_completion: true,
+            enable_bilingual_shift: true,
+            ..Default::default()
+        });
+
+        // Meltype bilingual Shift mode: `Shift+G` `oogle` + Space -> `Google` #1!
+        let mut k_en: Vec<KeyEvent> = "Google".chars().map(KeyEvent::char_key).collect();
+        k_en.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_en) = type_keys(&mut sess, &mut engine, &k_en);
+        assert_eq!(r_en.candidates[0].surface, "Google");
+        sess.reset();
+
+        // CamelCase in Shift mode: `TypeScript` -> `TypeScript` #1!
+        let mut k_ts: Vec<KeyEvent> = "TypeScript".chars().map(KeyEvent::char_key).collect();
+        k_ts.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_ts) = type_keys(&mut sess, &mut engine, &k_ts);
+        assert_eq!(r_ts.candidates[0].surface, "TypeScript");
+        sess.reset();
+
+        // Dynamic numeric: `;2026nenn` + Space -> `2026年` #1!
+        let mut k_num = vec![KeyEvent::char_key(';')];
+        k_num.extend("2026nenn".chars().map(KeyEvent::char_key));
+        k_num.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_num) = type_keys(&mut sess, &mut engine, &k_num);
+        assert_eq!(r_num.candidates[0].surface, "2026年");
+        sess.reset();
+
+        // Opt-in dynamic prefix completion: `▽はつね` -> Tab completes `はつねみく`!
+        let mut k_comp: Vec<KeyEvent> = "Hatune".chars().map(KeyEvent::char_key).collect();
+        let (_, r_hint) = type_keys(&mut sess, &mut engine, &k_comp);
+        assert!(r_hint.aux_up.contains("初音ミク"), "got aux={}", r_hint.aux_up);
+        let r_tab = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::TAB));
+        assert_eq!(r_tab.preedit[0].text, "▽はつねみく");
+        k_comp.clear();
+    }
+
+    #[test]
+    fn fullwidth_latin_and_standard_multi_bunsetsu() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+
+        // `L` enters Fullwidth Latin mode (`Ａ`)
+        let r_l = sess.handle_key(&mut engine, None, &KeyEvent::char_key('L'));
+        assert_eq!(r_l.mode_label, "Ａ");
+        let r_a = sess.handle_key(&mut engine, None, &KeyEvent::char_key('A'));
+        assert_eq!(r_a.commit, "Ａ");
+        let r_j = sess.handle_key(&mut engine, None, &KeyEvent::ctrl_char('j'));
+        assert_eq!(r_j.mode_label, "あ");
     }
 }

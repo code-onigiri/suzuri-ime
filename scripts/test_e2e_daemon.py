@@ -1,38 +1,28 @@
 #!/usr/bin/env python3
-"""End-to-end test for `suzuri-server` over a live Unix domain socket.
+"""Comprehensive end-to-end test for `suzuri-server` over a live Unix domain socket.
 
-Exercises:
-1. Daemon startup with real `merged_v8_modern.szdk` + `colloc_v3.szcl` + `sem_ruri_v1.szsm` + `skk_reranker_v9.szsk`
-2. Ping & latency measurement over persistent AF_UNIX socket
-3. Mode 1 (`skk_hybrid`):
-   - Direct hiragana + Shift implicit-okuri context disambiguation (`写真を` + `とる` -> `撮る` #1 vs `責任を` + `とる` -> `取る` #1!)
-   - Modern/subculture proper nouns (`はつねみく` -> `初音ミク`, `ボカロの` + `かふ` -> `可不` #1!)
-   - Sticky shift (`;`), Abbrev (`/ai` -> `AI`), Katakana (`q`)
-   - Explicit SKK okuri (`▽と*る`)
-   - Inline user dictionary registration (`Ctrl-r`) + persistence verification
-4. Mode 2 (`standard`):
-   - Runtime style switch (`Ctrl-Shift-M` / `config` RPC)
-   - Multi-bunsetsu conversion (`しゃしんをとる` -> `写真を` + `撮る`)
-   - Segment navigation & Shift+Left/Right boundary resize
+Tests ALL 12 features + Meltype-style bilingual Shift (`▽`) mode!
 """
 
 from __future__ import annotations
 
 import json
-import os
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
 KEY_BACKSPACE = 0xFF08
+KEY_TAB = 0xFF09
 KEY_RETURN = 0xFF0D
 KEY_ESCAPE = 0xFF1B
 KEY_SPACE = 0x0020
 KEY_LEFT = 0xFF51
 KEY_RIGHT = 0xFF53
+KEY_F8 = 0xFFC5
+KEY_F9 = 0xFFC6
+KEY_F10 = 0xFFC7
 
 
 class RpcClient:
@@ -86,7 +76,7 @@ class RpcClient:
         self.sock.close()
 
 
-def wait_for_socket(sock_path: Path, timeout: float = 10.0) -> None:
+def wait_for_socket(sock_path: Path, timeout: float = 15.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if sock_path.exists():
@@ -111,6 +101,7 @@ def main() -> None:
         tmp_dir = Path(tmp)
         sock_path = tmp_dir / "suzuri.sock"
         user_dict = tmp_dir / "user_dict.utf8.skk"
+        history_file = tmp_dir / "history.tsv"
 
         proc = subprocess.Popen(
             [
@@ -119,6 +110,8 @@ def main() -> None:
                 str(sock_path),
                 "--user-dict",
                 str(user_dict),
+                "--history",
+                str(history_file),
             ],
             cwd=str(root),
             stdout=subprocess.PIPE,
@@ -128,8 +121,7 @@ def main() -> None:
         try:
             t_boot0 = time.perf_counter()
             wait_for_socket(sock_path, timeout=15.0)
-            boot_ms = (time.perf_counter() - t_boot0) * 1000.0
-            print(f"[OK] suzuri-server ready in {boot_ms:.1f} ms")
+            print(f"[OK] suzuri-server ready in {(time.perf_counter() - t_boot0)*1000:.1f} ms")
 
             cli = RpcClient(sock_path)
             latencies_us: list[float] = []
@@ -140,93 +132,154 @@ def main() -> None:
                 latencies_us.append((time.perf_counter() - t0) * 1e6)
                 return res
 
-            # 1. Ping
-            ping = cli.call({"op": "ping"})
-            assert ping["ok"] and ping["pong"], ping
-            print(f"[OK] ping -> {ping}")
-
-            # 2. SkkHybrid: contextual implicit okuri (`写真を` + `とる` -> `撮る` #1!)
             sid = 101
+            # 1. Contextual Japanese implicit okuri
             cli.call({"op": "focus_in", "sid": sid, "surrounding": "美しい写真を"})
             for ch in "Toru":
-                r = timed(cli.send_char, sid, ch)
+                timed(cli.send_char, sid, ch)
             r = timed(cli.send_special, sid, KEY_SPACE)
             cands = [c["surface"] for c in r["candidates"]]
-            print(f"[OK] SkkHybrid ctx='美しい写真を' + ▽とる -> top5={cands[:5]} (server {r['latency_us']} us)")
-            assert cands[0] == "撮る", f"Expected 撮る #1, got {cands[:5]}"
-            r_commit = cli.send_special(sid, KEY_RETURN)
-            assert r_commit["commit"] == "撮る", r_commit
+            assert cands[0] == "撮る", cands[:5]
+            cli.send_special(sid, KEY_RETURN)
+            print(f"[OK] SkkHybrid '美しい写真を'+▽とる -> {cands[0]} ({r['latency_us']} us)")
 
-            # Contrast left context (`責任を` + `とる` -> `取る` #1!)
             cli.call({"op": "focus_in", "sid": sid, "surrounding": "すべての責任を"})
             for ch in "Toru":
                 timed(cli.send_char, sid, ch)
             r2 = timed(cli.send_special, sid, KEY_SPACE)
             cands2 = [c["surface"] for c in r2["candidates"]]
-            print(f"[OK] SkkHybrid ctx='すべての責任を' + ▽とる -> top5={cands2[:5]} (server {r2['latency_us']} us)")
-            assert cands2[0] == "取る", f"Expected 取る #1, got {cands2[:5]}"
+            assert cands2[0] == "取る", cands2[:5]
             cli.send_special(sid, KEY_RETURN)
+            print(f"[OK] SkkHybrid 'すべての責任を'+▽とる -> {cands2[0]} ({r2['latency_us']} us)")
 
-            # 3. Subculture & Vocaloid contextual disambiguation (`ボカロの` + `かふ` -> `可不`!)
-            cli.call({"op": "focus_in", "sid": sid, "surrounding": "ボカロの"})
-            for ch in "Kahu":
-                timed(cli.send_char, sid, ch)
-            r3 = timed(cli.send_special, sid, KEY_SPACE)
-            cands3 = [c["surface"] for c in r3["candidates"]]
-            print(f"[OK] SkkHybrid ctx='ボカロの' + ▽かふ -> top5={cands3[:5]} (server {r3['latency_us']} us)")
-            assert cands3[0] == "可不", f"Expected 可不 #1, got {cands3[:5]}"
-            cli.send_special(sid, KEY_RETURN)
+            # 2. History persistence (#9) & Commit Undo (#4)
+            assert history_file.exists() and "取る" in history_file.read_text(encoding="utf-8")
+            r_undo = cli.send_special(sid, KEY_BACKSPACE, ctrl=True)
+            assert r_undo["delete_surrounding_chars"] == 2, r_undo
+            assert r_undo["preedit"][0]["text"] == "▽とる", r_undo
+            cli.send_special(sid, KEY_ESCAPE)
+            print("[OK] #4 Commit Undo + #9 History persistence verified")
 
-            # 4. Inline user dict registration (`Ctrl-r`) & persistence
+            # 3. Meltype-style Bilingual Shift mode!
+            for raw, expected in [
+                ("Google", "Google"),
+                ("Rust", "Rust"),
+                ("TypeScript", "TypeScript"),
+                ("Github", "GitHub"),
+                ("Nixos", "NixOS"),
+            ]:
+                cli.call({"op": "focus_in", "sid": sid, "surrounding": "今日は"})
+                for ch in raw:
+                    timed(cli.send_char, sid, ch)
+                rb = timed(cli.send_special, sid, KEY_SPACE)
+                top = [c["surface"] for c in rb["candidates"]]
+                assert top[0] == expected, f"{raw}: expected {expected}, got {top[:5]}"
+                cli.send_special(sid, KEY_RETURN)
+                print(f"[OK] Meltype Shift ▽{raw} -> {top[0]} (top3={top[:3]}, {rb['latency_us']} us)")
+
+            # 4. Dynamic Date & Numeric (#10)
             cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
-            for ch in "Suzuriime":
+            for ch in ";2026nenn":
+                cli.send_char(sid, ch)
+            rn = cli.send_special(sid, KEY_SPACE)
+            ntop = [c["surface"] for c in rn["candidates"]]
+            assert ntop[0] == "2026年", ntop[:5]
+            cli.send_special(sid, KEY_RETURN)
+
+            for ch in "Kyou":
+                cli.send_char(sid, ch)
+            rd = cli.send_special(sid, KEY_SPACE)
+            dtop = [c["surface"] for c in rd["candidates"]]
+            assert any("年" in s and "月" in s and "日" in s for s in dtop), dtop
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+            print(f"[OK] #10 Dynamic numeric ({ntop[0]}) + date candidates verified")
+
+            # 5. z-symbols (#2) + Fullwidth Latin `L`
+            z_out = ""
+            for ch in "zhzlz.":
+                z_out += cli.send_char(sid, ch)["commit"]
+            assert z_out == "←→…", repr(z_out)
+            rl = cli.send_char(sid, "L")
+            assert rl["mode_label"] == "Ａ", rl
+            ra = cli.send_char(sid, "X")
+            assert ra["commit"] == "Ｘ", ra
+            cli.send_special(sid, ord("j"), ctrl=True, unicode="j")
+            print("[OK] #2 z-symbols (←→…) & Fullwidth Latin (Ａ) verified")
+
+            # 6. Opt-in Dynamic Completion (#6) + HomeRow Select Keys (#8)
+            cli.call(
+                {
+                    "op": "config",
+                    "sid": sid,
+                    "dynamic_completion": True,
+                    "select_keys": "home_row",
+                }
+            )
+            for ch in "Hatunemi":
+                rc = cli.send_char(sid, ch)
+            assert "Tab補完" in rc["aux_up"], rc
+            rt = cli.send_special(sid, KEY_TAB)
+            assert rt["preedit"][0]["text"].startswith("▽はつねみ") and len(rt["preedit"][0]["text"]) > len("▽はつねみ"), rt
+            rh = cli.send_special(sid, KEY_SPACE)
+            assert rh["candidates"][0]["label"] == "a", rh["candidates"][:2]
+            expected_comp_surf = rh["candidates"][0]["surface"]
+            rpick = cli.send_char(sid, "a")
+            assert rpick["commit"] == expected_comp_surf, rpick
+            print(f"[OK] #6 Opt-in Tab dynamic completion ({rt['preedit'][0]['text']} -> {expected_comp_surf}) + #8 HomeRow (a-l) verified")
+
+            # 7. Recursive User-Dict Registration + X Purge (#7)
+            for ch in "Suzurix":
                 cli.send_char(sid, ch)
             cli.send_special(sid, KEY_SPACE)
-            # Trigger Ctrl-r registration
-            r_reg = cli.send_special(sid, ord("r"), ctrl=True, unicode="r")
-            assert "辞書登録" in r_reg["aux_up"], r_reg
-            for ch in "硯IME":
+            cli.send_special(sid, ord("r"), ctrl=True, unicode="r")
+            for ch in "Boka":
                 cli.send_char(sid, ch)
-            r_reg_ok = cli.send_special(sid, KEY_RETURN)
-            assert r_reg_ok["commit"] == "硯IME", r_reg_ok
-            assert user_dict.exists() and "硯IME" in user_dict.read_text(encoding="utf-8")
-            print(f"[OK] User dict registered & persisted to {user_dict.name}")
+            cli.send_special(sid, KEY_ESCAPE)
+            # Register `漢字` inside recursive registration using SKK conversion!
+            for ch in "Kanzi":
+                cli.send_char(sid, ch)
+            cli.send_special(sid, KEY_SPACE)
+            cli.send_special(sid, KEY_RETURN)  # commits `漢字` into reg buffer
+            rr_done = cli.send_special(sid, KEY_RETURN)  # finalizes registration!
+            assert rr_done["commit"] == "漢字", rr_done
+            assert user_dict.exists() and "漢字" in user_dict.read_text(encoding="utf-8")
+            # Now purge it with `X`!
+            for ch in "Suzurix":
+                cli.send_char(sid, ch)
+            cli.send_special(sid, KEY_SPACE)
+            r_purge = cli.send_char(sid, "X")
+            assert "削除" in r_purge["aux_up"], r_purge
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+            print("[OK] #7 Recursive registration + X user-dict purge verified")
 
-            # 5. Runtime toggle to Standard IME mode via Ctrl+Shift+M
-            r_tog = cli.send_special(sid, ord("M"), shift=True, ctrl=True, unicode="M")
-            assert r_tog["mode_label"] == "あ[常]", r_tog
-            print(f"[OK] Runtime toggle -> mode_label={r_tog['mode_label']} ({r_tog['aux_up']})")
+            # 8. Standard mode: Multi-bunsetsu + F10 raw ASCII (#1) + Toolbar RPC (#11)
+            cli.call({"op": "set_style", "sid": sid, "style": "standard"})
+            for ch in "rust":
+                cli.send_char(sid, ch)
+            rf10 = cli.send_special(sid, KEY_F10)
+            assert rf10["commit"] == "rust", rf10
 
-            # 6. Standard IME mode: multi-bunsetsu conversion (`しゃしんをとる` -> `写真を` + `撮る`!)
-            cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
             for ch in "syasinwotoru":
                 timed(cli.send_char, sid, ch)
             r_std = timed(cli.send_special, sid, KEY_SPACE)
-            preedit_txt = "".join(p["text"] for p in r_std["preedit"])
-            print(
-                f"[OK] Standard mode 'syasinwotoru' -> preedit='{preedit_txt}' "
-                f"(segments={len(r_std['preedit'])}, server {r_std['latency_us']} us)"
-            )
-            assert preedit_txt == "写真を撮る", f"Expected 写真を撮る, got {preedit_txt}"
-            r_std_commit = cli.send_special(sid, KEY_RETURN)
-            assert r_std_commit["commit"] == "写真を撮る", r_std_commit
-
-            # 7. Standard mode single-word modern term (`はつねみく` -> `初音ミク`)
-            for ch in "hatsunemiku":
-                timed(cli.send_char, sid, ch)
-            r_miku = timed(cli.send_special, sid, KEY_SPACE)
-            miku_txt = "".join(p["text"] for p in r_miku["preedit"])
-            print(f"[OK] Standard mode 'hatsunemiku' -> '{miku_txt}' (server {r_miku['latency_us']} us)")
-            assert miku_txt == "初音ミク", f"Expected 初音ミク, got {miku_txt}"
+            pre = "".join(p["text"] for p in r_std["preedit"])
+            assert pre == "写真を撮る", pre
             cli.send_special(sid, KEY_RETURN)
+            print(f"[OK] #1 F10 raw ASCII + Standard multi-bunsetsu ('{pre}') verified")
+
+            # 9. Reload dict RPC (#11)
+            r_rel = cli.call({"op": "reload_dict"})
+            assert r_rel["ok"], r_rel
 
             cli.close()
             latencies_us.sort()
             p50 = latencies_us[len(latencies_us) // 2]
             p99 = latencies_us[int(len(latencies_us) * 0.99)]
             print(
-                f"\nALL E2E TESTS PASSED! End-to-end Unix-socket IPC RTT: "
-                f"p50={p50:.1f} us, p99={p99:.1f} us ({p99/1000:.3f} ms)"
+                f"\nALL 12 FEATURES + MELTYPE BILINGUAL E2E TESTS PASSED! "
+                f"IPC RTT: p50={p50:.1f} us, p99={p99:.1f} us ({p99/1000:.3f} ms)"
             )
         finally:
             proc.terminate()

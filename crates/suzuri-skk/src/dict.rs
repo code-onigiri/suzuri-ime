@@ -315,6 +315,99 @@ impl SkkDict {
         }
     }
 
+    /// ユーザー辞書からエントリを削除する（`X` パージ用）。
+    pub fn remove_user_word(&mut self, reading: &str, surface: &str) -> bool {
+        let reading = reading.trim();
+        let surface = surface.trim();
+        let target = if is_explicit_okuri_key(reading) {
+            &mut self.overlay_ari
+        } else {
+            &mut self.overlay_nasi
+        };
+        if let Some(list) = target.get_mut(reading) {
+            let before = list.len();
+            list.retain(|e| !(e.is_user && e.surface == surface));
+            let removed = before - list.len();
+            if list.is_empty() {
+                target.remove(reading);
+            }
+            if removed > 0 {
+                self.extra_entries = self.extra_entries.saturating_sub(removed);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 動的補完（前方一致サジェスト）: `prefix` より長い読みの見出しを高速二分探索で返す。
+    /// 戻り値は `(reading, best_surface)` のスコア降順リスト（最大 `limit` 件）。
+    pub fn prefix_completions(&self, prefix: &str, limit: usize) -> Vec<(String, String)> {
+        if prefix.chars().count() < 2 || limit == 0 {
+            return Vec::new();
+        }
+        let mut cands: Vec<(f32, String, String)> = Vec::new();
+
+        // 1. ユーザー辞書オーバーレイを最優先
+        for (k, entries) in &self.overlay_nasi {
+            if k.len() > prefix.len() && k.starts_with(prefix) {
+                if let Some(first) = entries.first() {
+                    let boost = if first.is_user { 5.0 } else { 2.0 };
+                    cands.push((boost, k.clone(), first.surface.clone()));
+                }
+            }
+        }
+
+        // 2. ソート済み `nasi_keys` に対する O(log N) 二分探索
+        let p_bytes = prefix.as_bytes();
+        let start = self.nasi_keys.partition_point(|span| {
+            let ks = &self.text_blob[span.key_off as usize..(span.key_off as usize + span.key_len as usize)];
+            ks < p_bytes
+        });
+        let scan_cap = 96usize;
+        for span in self.nasi_keys.iter().skip(start).take(scan_cap) {
+            let ks = &self.text_blob[span.key_off as usize..(span.key_off as usize + span.key_len as usize)];
+            if !ks.starts_with(p_bytes) {
+                break;
+            }
+            if ks.len() == p_bytes.len() {
+                continue;
+            }
+            let Ok(key_str) = std::str::from_utf8(ks) else {
+                continue;
+            };
+            let es = span.entry_start as usize;
+            let ec = span.entry_count as usize;
+            if ec == 0 || es >= self.nasi_entries.len() {
+                continue;
+            }
+            let e = &self.nasi_entries[es];
+            let s_bytes = &self.text_blob[e.surf_off as usize..(e.surf_off as usize + e.surf_len as usize)];
+            let Ok(surf) = std::str::from_utf8(s_bytes) else {
+                continue;
+            };
+            if surf.contains('&') || surf.contains('<') || surf.contains('>') {
+                continue;
+            }
+            let freq = self.freq.exact_unigram(surf);
+            // 頻度・候補数（定番読み）が高く、かつ長すぎない語を優先
+            let entry_bonus = if ec >= 2 { 0.15 } else { 0.0 };
+            let len_pen = 0.04 * (key_str.chars().count().saturating_sub(prefix.chars().count()) as f32);
+            cands.push((freq + entry_bonus - len_pen, key_str.to_string(), surf.to_string()));
+        }
+
+        cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut out = Vec::with_capacity(limit);
+        for (_, r, s) in cands {
+            if !out.iter().any(|(_, os)| os == &s) {
+                out.push((r, s));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
     /// 拡張 SKK 辞書（システム拡張: `is_user=false`）を追加ロードする。
     pub fn load_extra_skk(&mut self, path: &Path) -> io::Result<usize> {
         self.load_overlay_skk(path, false)

@@ -1,6 +1,9 @@
 //! Zero-dependency, minimal JSON-line IPC protocol for `suzuri-server` <-> `fcitx5-suzuri`.
 
-use suzuri_ime_core::{ImeResponse, InputMode, InputStyle, KeyEvent, PreeditStyle};
+use suzuri_ime_core::{
+    ImeResponse, InputMode, InputStyle, KeyEvent, PreeditStyle, PunctStyle, RomajiPreset,
+    SelectKeys,
+};
 
 #[derive(Debug)]
 pub enum Request {
@@ -32,11 +35,21 @@ pub enum Request {
         sticky_shift: Option<Option<char>>,
         page_size: Option<usize>,
         show_annotations: Option<bool>,
+        select_keys: Option<SelectKeys>,
+        punct_style: Option<PunctStyle>,
+        romaji_preset: Option<RomajiPreset>,
+        dynamic_completion: Option<bool>,
+        bilingual_shift: Option<bool>,
     },
     SetMode {
         sid: u64,
         mode: InputMode,
     },
+    SetStyle {
+        sid: u64,
+        style: InputStyle,
+    },
+    ReloadDict,
 }
 
 pub fn parse_request(line: &str) -> Result<Request, String> {
@@ -85,6 +98,26 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             let sticky_shift = extract_str(line, "sticky_shift").map(|s| s.chars().next());
             let page_size = extract_u64(line, "page_size").map(|v| v as usize);
             let show_annotations = extract_bool(line, "show_annotations");
+            let select_keys = extract_str(line, "select_keys").and_then(|s| match s.as_str() {
+                "home_row" | "homerow" | "asdfjkl" => Some(SelectKeys::HomeRow),
+                "digits" | "numbers" => Some(SelectKeys::Digits),
+                _ => None,
+            });
+            let punct_style = extract_str(line, "punct_style").and_then(|s| match s.as_str() {
+                "jp" => Some(PunctStyle::Jp),
+                "wide_comma_period" => Some(PunctStyle::WideCommaPeriod),
+                "jp_comma_wide_period" => Some(PunctStyle::JpCommaWidePeriod),
+                "wide_comma_jp_period" => Some(PunctStyle::WideCommaJpPeriod),
+                _ => None,
+            });
+            let romaji_preset =
+                extract_str(line, "romaji_preset").and_then(|s| match s.as_str() {
+                    "azik" => Some(RomajiPreset::Azik),
+                    "standard" => Some(RomajiPreset::Standard),
+                    _ => None,
+                });
+            let dynamic_completion = extract_bool(line, "dynamic_completion");
+            let bilingual_shift = extract_bool(line, "bilingual_shift");
             let sid_opt = extract_u64(line, "sid");
             Ok(Request::Config {
                 sid: sid_opt,
@@ -92,16 +125,30 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 sticky_shift,
                 page_size,
                 show_annotations,
+                select_keys,
+                punct_style,
+                romaji_preset,
+                dynamic_completion,
+                bilingual_shift,
             })
         }
         "set_mode" => {
             let mode = match extract_str(line, "mode").as_deref() {
                 Some("katakana") => InputMode::Katakana,
                 Some("latin") | Some("ascii") => InputMode::Latin,
+                Some("fullwidth_latin") | Some("wide_latin") => InputMode::FullwidthLatin,
                 _ => InputMode::Hiragana,
             };
             Ok(Request::SetMode { sid, mode })
         }
+        "set_style" => {
+            let style = match extract_str(line, "style").as_deref() {
+                Some("standard") | Some("std") => InputStyle::Standard,
+                _ => InputStyle::SkkHybrid,
+            };
+            Ok(Request::SetStyle { sid, style })
+        }
+        "reload_dict" => Ok(Request::ReloadDict),
         other => Err(format!("unknown op: {other}")),
     }
 }
@@ -112,7 +159,9 @@ pub fn encode_response(resp: &ImeResponse, latency_us: u64) -> String {
     out.push_str(if resp.handled { "true" } else { "false" });
     out.push_str(",\"commit\":\"");
     push_escaped(&mut out, &resp.commit);
-    out.push_str("\",\"cursor_pos\":");
+    out.push_str("\",\"delete_surrounding_chars\":");
+    out.push_str(&resp.delete_surrounding_chars.to_string());
+    out.push_str(",\"cursor_pos\":");
     out.push_str(&resp.cursor_pos.to_string());
     out.push_str(",\"preedit\":[");
     for (i, sp) in resp.preedit.iter().enumerate() {
@@ -186,7 +235,6 @@ fn find_key_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     while let Some(pos) = json[idx..].find(&pat) {
         let abs = idx + pos;
         let after = abs + pat.len();
-        // Verify this isn't inside a string value by checking preceding non-space is `{` or `,`
         let prev = json[..abs].trim_end();
         let valid_key_pos = prev.ends_with('{') || prev.ends_with(',');
         if valid_key_pos && after < bytes.len() {

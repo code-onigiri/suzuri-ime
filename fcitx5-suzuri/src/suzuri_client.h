@@ -21,6 +21,7 @@ struct ServerResponse {
     bool ok = false;
     bool handled = false;
     std::string commit;
+    int deleteSurroundingChars = 0;
     int cursorPos = 0;
     std::vector<PreeditSpan> preedit;
     std::vector<CandidateItem> candidates;
@@ -28,6 +29,18 @@ struct ServerResponse {
     int totalCandidates = 0;
     std::string modeLabel;
     std::string auxUp;
+};
+
+struct ClientConfigPayload {
+    std::string style = "skk_hybrid";
+    std::string stickyShift = ";";
+    int pageSize = 9;
+    bool showAnnotations = true;
+    std::string selectKeys = "digits";
+    std::string punctStyle = "jp";
+    std::string romajiPreset = "standard";
+    bool dynamicCompletion = false;
+    bool bilingualShift = true;
 };
 
 class SuzuriClient {
@@ -46,8 +59,10 @@ public:
     bool sendFocusIn(uint64_t sid, const std::string &surroundingLeft, std::string &modeLabelOut);
     bool sendFocusOut(uint64_t sid);
     bool sendReset(uint64_t sid);
-    bool sendConfig(const std::string &style, const std::string &stickyShift, int pageSize,
-                    bool showAnnotations);
+    bool sendConfig(const ClientConfigPayload &cfg);
+    bool sendSetStyle(uint64_t sid, const std::string &style, std::string &modeLabelOut);
+    bool sendSetMode(uint64_t sid, const std::string &mode, std::string &modeLabelOut);
+    bool sendReloadDict();
 
 private:
     std::string resolveSocketPath() const;

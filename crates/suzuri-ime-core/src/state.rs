@@ -1,11 +1,24 @@
-//! Dual-mode IME state machine (`SkkHybrid` + `Standard`).
-//!
-//! Designed to be completely OS-agnostic: Fcitx5 (or CLI simulator / future macOS/Windows frontends)
-//! sends normalized `KeyEvent`s + optional `surrounding_text` and renders the returned `ImeResponse`.
+//! Dual-mode IME state machine (`SkkHybrid` + `Standard`) with:
+//! - #1 Raw romaji retention (`F6` ひらがな / `F7` カタカナ / `F8` 半角カナ / `F9` 全角英数 / `F10` 半角英数)
+//! - #2 `z`-prefix symbols, configurable punctuation style, fullwidth Latin mode (`L`)
+//! - #3 Mid-string cursor movement & editing in `Composing` (`Left`/`Right`/`Home`/`End`/`Delete`)
+//! - #4 Commit undo / re-conversion (`Ctrl+Backspace` / `Ctrl+/`) with `undo_last_correction()`
+//! - #5 Real-time re-ranking of trailing segments when earlier segment changes (`Standard` mode)
+//! - #6 Opt-in dynamic prefix completion (`Tab` completion in `Composing`)
+//! - #7 True recursive user-dictionary registration (`▼読み【...】`) & `X` user-dict purge
+//! - #8 Configurable candidate selection keys (`Digits` `1..9` vs `HomeRow` `a s d f j k l`)
+//! - #10 Dynamic date/time & SKK `#` numeric conversion
+//! - #12 Opt-in AZIK & custom romaji table (`RomajiRules`)
+//! - Meltype-style seamless English/Japanese conversion in Shift (`▽`) mode!
 
-use suzuri_skk::{ConvertRequest, RankedCandidate, SuzuriSkkEngine};
+use suzuri_skk::{CandidateSource, ConvertRequest, RankedCandidate, SuzuriSkkEngine};
 
-use crate::romaji::{RomajiBuffer, ascii_to_fullwidth, hira_to_kata};
+use crate::bilingual::{generate_bilingual_english_candidates, is_romaji_broken};
+use crate::dynamic::{dynamic_date_candidates, dynamic_numeric_candidates};
+use crate::romaji::{
+    PunctStyle, RomajiBuffer, RomajiPreset, RomajiRules, ascii_to_fullwidth, hira_to_halfwidth_kata,
+    hira_to_kata,
+};
 use crate::segment::{convert_segment, segment_reading};
 use crate::user_dict::UserDictStore;
 
@@ -37,35 +50,42 @@ pub mod keysym {
     pub const EISU_TOGGLE: u32 = 0xff30;
 }
 
-/// Top-level input style switchable at runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputStyle {
-    /// SKK-derived hybrid: direct hiragana typing, Shift / StickyShift starts `▽` conversion,
-    /// Space converts the full reading with implicit okuri (`とる` -> `取る/撮る/採る`),
-    /// while explicit SKK okuri (`▽と*る`) and `q`/`l`/`/` also work seamlessly.
     SkkHybrid,
-    /// Standard Japanese IME style: typing enters preedit immediately, Space converts
-    /// (single-word directly or multi-bunsetsu automatically with Shift+Left/Right resize).
     Standard,
 }
 
-/// Active character mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputMode {
     Hiragana,
     Katakana,
     Latin,
+    FullwidthLatin,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelectKeys {
+    #[default]
+    Digits,
+    HomeRow,
+}
+
+const HOME_ROW_KEYS: [char; 7] = ['a', 's', 'd', 'f', 'j', 'k', 'l'];
 
 #[derive(Debug, Clone)]
 pub struct ImeConfig {
     pub style: InputStyle,
-    /// Sticky shift key in SkkHybrid mode (default `Some(';')`, `None` to disable).
     pub sticky_shift: Option<char>,
-    /// Number of candidates displayed per page in the popup (1..=9, default 9).
     pub page_size: usize,
-    /// Show SKK annotations in candidate list.
     pub show_annotations: bool,
+    pub select_keys: SelectKeys,
+    pub punct_style: PunctStyle,
+    pub romaji_preset: RomajiPreset,
+    /// Opt-in (#6): prefix dynamic completion in Composing (`Tab` to complete).
+    pub enable_dynamic_completion: bool,
+    /// Meltype-style seamless English/Japanese conversion inside Shift (`▽`) mode.
+    pub enable_bilingual_shift: bool,
 }
 
 impl Default for ImeConfig {
@@ -75,21 +95,23 @@ impl Default for ImeConfig {
             sticky_shift: Some(';'),
             page_size: 9,
             show_annotations: true,
+            select_keys: SelectKeys::Digits,
+            punct_style: PunctStyle::Jp,
+            romaji_preset: RomajiPreset::Standard,
+            enable_dynamic_completion: false,
+            enable_bilingual_shift: true,
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct KeyEvent {
-    /// X11/Fcitx5 keysym (e.g. `0x0061` for 'a', `0xff0d` for Return, `0x0020` for Space).
     pub sym: u32,
-    /// Printable character if any (e.g. `Some('a')`, `Some('A')`, `Some(';')`).
     pub unicode: Option<char>,
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
     pub super_key: bool,
-    /// Optional surrounding text immediately to the LEFT of the cursor provided by the frontend.
     pub surrounding_left: Option<String>,
 }
 
@@ -155,6 +177,8 @@ pub struct CandidateView {
 pub struct ImeResponse {
     pub handled: bool,
     pub commit: String,
+    /// Number of characters to delete immediately before cursor (for #4 commit Undo / re-convert).
+    pub delete_surrounding_chars: usize,
     pub preedit: Vec<PreeditSpan>,
     pub cursor_pos: usize,
     pub candidates: Vec<CandidateView>,
@@ -173,63 +197,89 @@ struct ConvertSegmentState {
 }
 
 #[derive(Debug, Clone)]
+struct LastCommitInfo {
+    committed_surface: String,
+    reading: String,
+    raw_ascii: String,
+    explicit_okuri: Option<String>,
+    was_correction: bool,
+}
+
+#[derive(Debug, Clone)]
 enum Phase {
     Idle,
-    /// Composing hiragana reading (`▽` in SkkHybrid, underlined preedit in Standard).
+    /// Composing reading with mid-string cursor support + raw ASCII retention + optional SKK okuri.
     Composing {
         kana: String,
+        /// Character index inside `kana` where `romaji` is currently inserted (0..=kana.chars().count()).
+        cursor_char: usize,
         romaji: RomajiBuffer,
-        /// Explicit SKK okuri buffer (non-None only after Shift mid-word in SkkHybrid).
+        /// Raw ASCII typed during this composing session (powers F9/F10 and Meltype bilingual `▽`!).
+        raw_ascii: String,
+        /// True if user typed uppercase mid-word (e.g. `TypeScript`, `GitHub`).
+        explicit_camelcase: bool,
+        /// Explicit SKK okuri buffer (non-None only after Shift mid-word in SkkHybrid on clean kana stem).
         okuri_kana: Option<String>,
         okuri_romaji: RomajiBuffer,
         /// Abbrev mode (`▽/`): raw ASCII reading lookup without romaji conversion.
         abbrev: bool,
+        /// Cached dynamic prefix completion `(reading, top_surface)` when opt-in #6 is enabled.
+        completion: Option<(String, String)>,
     },
-    /// Active conversion with 1+ segments (always 1 segment in SkkHybrid, 1+ in Standard).
     Converting {
         segments: Vec<ConvertSegmentState>,
         active_seg: usize,
-        /// Explicit SKK okuri if triggered via `▽stem*okuri`.
         explicit_okuri: Option<String>,
-        /// Original reading (for cancelling back to Composing).
         orig_reading: String,
+        orig_raw_ascii: String,
         orig_abbrev: bool,
-        /// Snapshot of left context used for this conversion (for accurate commit/correction recording).
         left_context: String,
     },
-    /// Inline user dictionary registration (`[辞書登録: 読み「...」]`).
+    /// #7 True recursive user-dictionary registration: embeds a nested `ImeSession`!
     Registering {
         reading: String,
-        surface: String,
-        romaji: RomajiBuffer,
+        committed: String,
+        nested: Box<ImeSession>,
     },
 }
 
+#[derive(Debug, Clone)]
 pub struct ImeSession {
     pub config: ImeConfig,
     pub mode: InputMode,
+    pub romaji_rules: RomajiRules,
     phase: Phase,
-    /// Direct-mode incremental romaji buffer (used in SkkHybrid idle).
     direct_romaji: RomajiBuffer,
-    /// Sticky shift armed (pressed `;` once in SkkHybrid).
     sticky_armed: bool,
-    /// Rolling committed left context fallback for apps without Fcitx5 surroundingText.
     rolling_left: String,
-    /// Temporary status banner (cleared on next key).
     flash_aux: String,
+    last_commit: Option<LastCommitInfo>,
+    /// True when this session runs inside a recursive dictionary registration.
+    is_nested: bool,
 }
 
 impl ImeSession {
     pub fn new(config: ImeConfig) -> Self {
+        let mut romaji_rules = RomajiRules::default();
+        romaji_rules.preset = config.romaji_preset;
+        romaji_rules.punct = config.punct_style;
         Self {
             config,
             mode: InputMode::Hiragana,
+            romaji_rules,
             phase: Phase::Idle,
             direct_romaji: RomajiBuffer::new(),
             sticky_armed: false,
             rolling_left: String::new(),
             flash_aux: String::new(),
+            last_commit: None,
+            is_nested: false,
         }
+    }
+
+    pub fn sync_romaji_rules(&mut self) {
+        self.romaji_rules.preset = self.config.romaji_preset;
+        self.romaji_rules.punct = self.config.punct_style;
     }
 
     pub fn set_style(&mut self, style: InputStyle) {
@@ -275,8 +325,10 @@ impl ImeSession {
         self.flash_aux.clear();
     }
 
-    /// Current effective left context: prefer Fcitx5 `surrounding_left` when non-empty,
-    /// otherwise fall back to rolling session commit history.
+    pub fn is_idle(&self) -> bool {
+        matches!(self.phase, Phase::Idle) && self.direct_romaji.is_empty() && !self.sticky_armed
+    }
+
     fn effective_left_context(&self, surrounding_left: Option<&str>) -> String {
         if let Some(s) = surrounding_left {
             if !s.is_empty() {
@@ -301,6 +353,7 @@ impl ImeSession {
             InputMode::Hiragana => "あ",
             InputMode::Katakana => "ア",
             InputMode::Latin => "A",
+            InputMode::FullwidthLatin => "Ａ",
         };
         match self.config.style {
             InputStyle::SkkHybrid => base.to_string(),
@@ -308,15 +361,47 @@ impl ImeSession {
         }
     }
 
-    /// Handle mouse click / direct selection of a candidate on the current page (0-based index).
+    fn effective_page_size(&self) -> usize {
+        match self.config.select_keys {
+            SelectKeys::Digits => self.config.page_size.clamp(1, 9),
+            SelectKeys::HomeRow => self.config.page_size.clamp(1, HOME_ROW_KEYS.len()),
+        }
+    }
+
+    fn label_for_index(&self, offset: usize) -> String {
+        match self.config.select_keys {
+            SelectKeys::Digits => format!("{}", offset + 1),
+            SelectKeys::HomeRow => HOME_ROW_KEYS
+                .get(offset)
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| format!("{}", offset + 1)),
+        }
+    }
+
+    fn parse_select_key(&self, ch: char) -> Option<usize> {
+        let ps = self.effective_page_size();
+        let idx = match self.config.select_keys {
+            SelectKeys::Digits => {
+                if ('1'..='9').contains(&ch) {
+                    Some((ch as usize) - ('1' as usize))
+                } else {
+                    None
+                }
+            }
+            SelectKeys::HomeRow => HOME_ROW_KEYS.iter().position(|&k| k == ch),
+        }?;
+        if idx < ps { Some(idx) } else { None }
+    }
+
     pub fn select_candidate_on_page(
         &mut self,
         engine: &mut SuzuriSkkEngine,
         page_index: usize,
     ) -> ImeResponse {
         self.flash_aux.clear();
-        let page_size = self.config.page_size.clamp(1, 9);
+        let page_size = self.effective_page_size();
         let mut commit = String::new();
+        let mut need_rerank_after = None;
         if let Phase::Converting {
             segments,
             active_seg,
@@ -331,15 +416,18 @@ impl ImeSession {
                     if segments.len() == 1 || *active_seg + 1 == segments.len() {
                         commit = self.commit_converting(engine);
                     } else {
+                        need_rerank_after = Some(*active_seg);
                         *active_seg += 1;
                     }
                 }
             }
         }
-        self.build_response(true, commit)
+        if let Some(idx) = need_rerank_after {
+            self.rerank_trailing_segments(engine, idx);
+        }
+        self.build_response(true, commit, 0)
     }
 
-    /// Process a single key press and return the UI delta (`ImeResponse`).
     pub fn handle_key(
         &mut self,
         engine: &mut SuzuriSkkEngine,
@@ -348,29 +436,27 @@ impl ImeSession {
     ) -> ImeResponse {
         self.flash_aux.clear();
 
-        // Update rolling left context cache if frontend sent fresh surrounding text
         if let Some(ref s) = ev.surrounding_left {
             if !s.is_empty() {
                 self.rolling_left = tail_chars(s, 80);
             }
         }
 
-        // Ignore Alt / Super shortcuts completely (pass through to WM / Hyprland / app)
         if ev.alt || ev.super_key {
-            return self.build_response(false, String::new());
+            return self.build_response(false, String::new(), 0);
         }
 
         // Global hotkey: Ctrl+Shift+M toggles SkkHybrid <-> Standard style
-        if ev.ctrl && ev.shift && matches!(ev.sym, 0x004d | 0x006d) {
+        if ev.ctrl && ev.shift && matches!(ev.sym, 0x004d | 0x006d) && !self.is_nested {
             self.toggle_style();
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        // Global Ctrl-j: return to Hiragana from Latin, or commit in active states
+        // Global Ctrl-j: return to Hiragana from Latin / FullwidthLatin
         if ev.ctrl && matches!(ev.sym, 0x006a | 0x004a) {
-            if self.mode == InputMode::Latin {
+            if matches!(self.mode, InputMode::Latin | InputMode::FullwidthLatin) {
                 self.mode = InputMode::Hiragana;
-                return self.build_response(true, String::new());
+                return self.build_response(true, String::new(), 0);
             }
         }
 
@@ -378,30 +464,90 @@ impl ImeSession {
         if self.mode == InputMode::Latin {
             if ev.sym == keysym::HENKAN || ev.sym == keysym::HIRAGANA_KATAKANA {
                 self.mode = InputMode::Hiragana;
-                return self.build_response(true, String::new());
+                return self.build_response(true, String::new(), 0);
             }
             if ev.sym == keysym::RETURN {
                 self.rolling_left.clear();
+                self.last_commit = None;
             } else if ev.sym == keysym::BACKSPACE {
                 self.rolling_left.pop();
+                self.last_commit = None;
             } else if !ev.ctrl {
                 if let Some(ch) = ev.unicode {
                     if !ch.is_control() {
                         self.append_rolling_left(&ch.to_string());
+                        self.last_commit = None;
                     }
                 }
             }
-            return self.build_response(false, String::new());
+            return self.build_response(false, String::new(), 0);
         }
 
-        // Inline User-Dict registration state (shared by both styles)
+        // Fullwidth Latin mode (`L` -> `Ａ`) converts printable ASCII to fullwidth directly
+        if self.mode == InputMode::FullwidthLatin {
+            if ev.sym == keysym::HENKAN || ev.sym == keysym::HIRAGANA_KATAKANA {
+                self.mode = InputMode::Hiragana;
+                return self.build_response(true, String::new(), 0);
+            }
+            if !ev.ctrl {
+                if let Some(ch) = ev.unicode {
+                    if ch >= ' ' && ch <= '~' {
+                        let fw = ascii_to_fullwidth(&ch.to_string());
+                        self.append_rolling_left(&fw);
+                        self.last_commit = None;
+                        return self.build_response(true, fw, 0);
+                    }
+                }
+            }
+            return self.build_response(false, String::new(), 0);
+        }
+
+        // #7 Recursive inline user-dictionary registration state
         if matches!(self.phase, Phase::Registering { .. }) {
             return self.handle_registering(engine, user_dict, ev);
         }
 
+        // #4 Commit Undo / Re-conversion (`Ctrl+Backspace` or `Ctrl+/` when idle right after commit)
+        if !self.is_nested
+            && matches!(self.phase, Phase::Idle)
+            && self.direct_romaji.is_empty()
+            && ev.ctrl
+            && (ev.sym == keysym::BACKSPACE || ev.sym == 0x002f)
+        {
+            if let Some(last) = self.last_commit.take() {
+                if last.was_correction {
+                    engine.undo_last_correction();
+                }
+                let del_chars = last.committed_surface.chars().count();
+                // Trim rolling_left by committed suffix if it matches
+                if self.rolling_left.ends_with(&last.committed_surface) {
+                    let new_len = self.rolling_left.len() - last.committed_surface.len();
+                    self.rolling_left.truncate(new_len);
+                }
+                let mut kana = last.reading.clone();
+                if let Some(ref ok) = last.explicit_okuri {
+                    kana.push_str(ok);
+                }
+                let c_len = kana.chars().count();
+                self.phase = Phase::Composing {
+                    kana,
+                    cursor_char: c_len,
+                    romaji: RomajiBuffer::new(),
+                    raw_ascii: last.raw_ascii,
+                    explicit_camelcase: false,
+                    okuri_kana: None,
+                    okuri_romaji: RomajiBuffer::new(),
+                    abbrev: false,
+                    completion: None,
+                };
+                self.flash_aux = "直前の確定を取り消しました".to_string();
+                return self.build_response(true, String::new(), del_chars);
+            }
+        }
+
         match self.config.style {
-            InputStyle::SkkHybrid => self.handle_skk_hybrid(engine, ev),
-            InputStyle::Standard => self.handle_standard(engine, ev),
+            InputStyle::SkkHybrid => self.handle_skk_hybrid(engine, user_dict, ev),
+            InputStyle::Standard => self.handle_standard(engine, user_dict, ev),
         }
     }
 
@@ -409,40 +555,40 @@ impl ImeSession {
     // Mode 1: SKK-Derived Hybrid (`SkkHybrid`)
     // -------------------------------------------------------------------------
 
-    fn handle_skk_hybrid(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        // Dispatch based on current phase
+    fn handle_skk_hybrid(
+        &mut self,
+        engine: &mut SuzuriSkkEngine,
+        user_dict: Option<&mut UserDictStore>,
+        ev: &KeyEvent,
+    ) -> ImeResponse {
         match self.phase {
-            Phase::Idle => self.skk_handle_idle(engine, ev),
+            Phase::Idle => self.skk_handle_idle(ev),
             Phase::Composing { .. } => self.skk_handle_composing(engine, ev),
-            Phase::Converting { .. } => self.skk_handle_converting(engine, ev),
-            Phase::Registering { .. } => self.build_response(false, String::new()),
+            Phase::Converting { .. } => self.skk_handle_converting(engine, user_dict, ev),
+            Phase::Registering { .. } => self.build_response(false, String::new(), 0),
         }
     }
 
-    fn skk_handle_idle(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        // Ctrl shortcuts
+    fn skk_handle_idle(&mut self, ev: &KeyEvent) -> ImeResponse {
         if ev.ctrl {
             match ev.sym {
-                // Ctrl-g: clear pending romaji / sticky shift
                 0x0067 => {
                     if !self.direct_romaji.is_empty() || self.sticky_armed {
                         self.direct_romaji.clear();
                         self.sticky_armed = false;
-                        return self.build_response(true, String::new());
+                        return self.build_response(true, String::new(), 0);
                     }
-                    return self.build_response(false, String::new());
+                    return self.build_response(false, String::new(), 0);
                 }
-                // Ctrl-j: flush pending `n` -> `ん` or switch back to Hiragana
                 0x006a => {
                     let flushed = self.direct_romaji.flush_for_convert();
                     let out = self.apply_kana_mode(&flushed);
                     self.sticky_armed = false;
                     self.mode = InputMode::Hiragana;
                     self.append_rolling_left(&out);
-                    return self.build_response(true, out);
+                    return self.build_response(true, out, 0);
                 }
-                // Ctrl-z: undo last correction memory entry (pass-through false? Only if user pressed Ctrl+Shift+Z or keep normal app Ctrl-z!)
-                _ => return self.build_response(false, String::new()),
+                _ => return self.build_response(false, String::new(), 0),
             }
         }
 
@@ -450,13 +596,14 @@ impl ImeSession {
             keysym::BACKSPACE => {
                 if self.sticky_armed {
                     self.sticky_armed = false;
-                    return self.build_response(true, String::new());
+                    return self.build_response(true, String::new(), 0);
                 }
                 if self.direct_romaji.pop_char() {
-                    return self.build_response(true, String::new());
+                    return self.build_response(true, String::new(), 0);
                 }
                 self.rolling_left.pop();
-                return self.build_response(false, String::new());
+                self.last_commit = None;
+                return self.build_response(false, String::new(), 0);
             }
             keysym::RETURN => {
                 self.sticky_armed = false;
@@ -464,102 +611,117 @@ impl ImeSession {
                     let raw = self.direct_romaji.flush_all();
                     let out = self.apply_kana_mode(&raw);
                     self.append_rolling_left(&out);
-                    return self.build_response(true, out);
+                    return self.build_response(true, out, 0);
                 }
                 self.rolling_left.clear();
-                return self.build_response(false, String::new());
+                self.last_commit = None;
+                return self.build_response(false, String::new(), 0);
             }
             keysym::ESCAPE => {
                 if !self.direct_romaji.is_empty() || self.sticky_armed {
                     self.direct_romaji.clear();
                     self.sticky_armed = false;
-                    return self.build_response(true, String::new());
+                    return self.build_response(true, String::new(), 0);
                 }
-                return self.build_response(false, String::new());
+                return self.build_response(false, String::new(), 0);
             }
             keysym::LEFT | keysym::RIGHT | keysym::UP | keysym::DOWN | keysym::HOME | keysym::END => {
-                // Cursor moved outside our control; clear rolling fallback if no surrounding text
                 if ev.surrounding_left.as_deref().unwrap_or("").is_empty() {
                     self.rolling_left.clear();
                 }
-                return self.build_response(false, String::new());
+                self.last_commit = None;
+                return self.build_response(false, String::new(), 0);
             }
             keysym::EISU_TOGGLE => {
                 self.mode = InputMode::Latin;
                 self.direct_romaji.clear();
                 self.sticky_armed = false;
-                return self.build_response(true, String::new());
+                return self.build_response(true, String::new(), 0);
             }
             _ => {}
         }
 
         let Some(ch) = ev.unicode else {
-            return self.build_response(false, String::new());
+            return self.build_response(false, String::new(), 0);
         };
         if ch.is_control() {
-            return self.build_response(false, String::new());
+            return self.build_response(false, String::new(), 0);
         }
 
         // Sticky shift check (e.g. ';')
         if self.config.sticky_shift == Some(ch) && !ev.shift {
             let flushed = self.direct_romaji.flush_for_convert();
             if self.sticky_armed {
-                // Pressing sticky shift twice emits literal ';'
                 self.sticky_armed = false;
                 let mut out = self.apply_kana_mode(&flushed);
                 out.push(ch);
                 self.append_rolling_left(&out);
-                return self.build_response(true, out);
+                return self.build_response(true, out, 0);
             } else {
-                // Flush pending `n` before arming sticky shift
                 let out = self.apply_kana_mode(&flushed);
                 self.append_rolling_left(&out);
                 self.sticky_armed = true;
-                return self.build_response(true, out);
+                return self.build_response(true, out, 0);
             }
         }
 
         // SKK command keys when sticky is NOT armed and direct_romaji has no prefix conflict
-        if !self.sticky_armed && !ev.shift {
+        if !self.sticky_armed {
             match ch {
-                'q' if self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n" => {
+                'L' if self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n" => {
+                    let flushed = self.direct_romaji.flush_for_convert();
+                    let out = self.apply_kana_mode(&flushed);
+                    self.append_rolling_left(&out);
+                    self.mode = InputMode::FullwidthLatin;
+                    return self.build_response(true, out, 0);
+                }
+                'q' if !ev.shift
+                    && (self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n") =>
+                {
                     let flushed = self.direct_romaji.flush_for_convert();
                     let out = self.apply_kana_mode(&flushed);
                     self.append_rolling_left(&out);
                     self.mode = match self.mode {
                         InputMode::Hiragana => InputMode::Katakana,
-                        InputMode::Katakana => InputMode::Hiragana,
-                        InputMode::Latin => InputMode::Hiragana,
+                        _ => InputMode::Hiragana,
                     };
-                    return self.build_response(true, out);
+                    return self.build_response(true, out, 0);
                 }
-                'l' if self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n" => {
+                'l' if !ev.shift
+                    && (self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n") =>
+                {
                     let flushed = self.direct_romaji.flush_for_convert();
                     let out = self.apply_kana_mode(&flushed);
                     self.append_rolling_left(&out);
                     self.mode = InputMode::Latin;
-                    return self.build_response(true, out);
+                    return self.build_response(true, out, 0);
                 }
-                '/' if self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n" => {
+                '/' if !ev.shift
+                    && (self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n") =>
+                {
                     let flushed = self.direct_romaji.flush_for_convert();
                     let out = self.apply_kana_mode(&flushed);
                     self.append_rolling_left(&out);
                     self.phase = Phase::Composing {
                         kana: String::new(),
+                        cursor_char: 0,
                         romaji: RomajiBuffer::new(),
+                        raw_ascii: String::new(),
+                        explicit_camelcase: false,
                         okuri_kana: None,
                         okuri_romaji: RomajiBuffer::new(),
                         abbrev: true,
+                        completion: None,
                     };
-                    return self.build_response(true, out);
+                    return self.build_response(true, out, 0);
                 }
                 _ => {}
             }
         }
 
-        // Shift + letter OR sticky_armed + letter -> enter `▽` Composing!
-        let start_henkan = (ch.is_ascii_uppercase() || (self.sticky_armed && ch.is_ascii_alphabetic()))
-            && ch.is_ascii_alphabetic();
+        // Shift + letter OR sticky_armed + letter/digit -> enter `▽` Composing!
+        let start_henkan = (ch.is_ascii_uppercase() && ch.is_ascii_alphabetic())
+            || (self.sticky_armed && (ch.is_ascii_alphabetic() || ch.is_ascii_digit()));
         if start_henkan {
             self.sticky_armed = false;
             let flushed = self.direct_romaji.flush_for_convert();
@@ -568,105 +730,125 @@ impl ImeSession {
             self.append_rolling_left(&pre_commit);
 
             let mut romaji = RomajiBuffer::new();
-            let kana = romaji.push_char(ch.to_ascii_lowercase());
+            let kana = if ch.is_ascii_digit() {
+                ch.to_string()
+            } else {
+                romaji.push_char_with(&self.romaji_rules, ch.to_ascii_lowercase())
+            };
+            let cursor_char = kana.chars().count();
+            let mut raw_ascii = String::new();
+            raw_ascii.push(ch.to_ascii_lowercase());
             self.phase = Phase::Composing {
                 kana,
+                cursor_char,
                 romaji,
+                raw_ascii,
+                explicit_camelcase: false,
                 okuri_kana: None,
                 okuri_romaji: RomajiBuffer::new(),
                 abbrev: false,
+                completion: None,
             };
-            let _ = engine; // unused in idle->composing
-            return self.build_response(true, pre_commit);
+            self.last_commit = None;
+            return self.build_response(true, pre_commit, 0);
         }
 
-        // Otherwise normal direct romaji input
+        // Normal direct romaji / z-symbol / punctuation input
         self.sticky_armed = false;
-        if ch.is_ascii_alphabetic() || matches!(ch, ',' | '.' | '-' | '[' | ']' | '\'') {
-            let hira = self.direct_romaji.push_char(ch.to_ascii_lowercase());
+        self.last_commit = None;
+        if ch.is_ascii_alphabetic()
+            || matches!(
+                ch,
+                ',' | '.' | '-' | '[' | ']' | '\'' | '!' | '?' | '(' | ')' | '~' | '/' | ' '
+            )
+        {
+            // Keep `z ` / `z/` working when pending == "z", otherwise let space pass directly
+            if ch == ' ' && self.direct_romaji.pending() != "z" {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let mut out = self.apply_kana_mode(&flushed);
+                self.direct_romaji.clear();
+                out.push(' ');
+                self.append_rolling_left(&out);
+                return self.build_response(true, out, 0);
+            }
+            let hira = self
+                .direct_romaji
+                .push_char_with(&self.romaji_rules, ch.to_ascii_lowercase());
             let out = self.apply_kana_mode(&hira);
             self.append_rolling_left(&out);
-            return self.build_response(true, out);
+            return self.build_response(true, out, 0);
         }
 
-        // Non-romaji printable char (digits, space, symbols): flush pending `n` and emit directly
         let flushed = self.direct_romaji.flush_for_convert();
         let mut out = self.apply_kana_mode(&flushed);
         self.direct_romaji.clear();
         out.push(ch);
         self.append_rolling_left(&out);
-        self.build_response(true, out)
+        self.build_response(true, out, 0)
     }
 
     fn skk_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        // Ctrl-g or Esc cancels `▽` back to Idle
+        // Cancel `▽` back to Idle
         if ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067) {
             self.phase = Phase::Idle;
             self.sticky_armed = false;
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // #1 Function keys F6-F10 in `▽` too!
+        if matches!(
+            ev.sym,
+            keysym::F6 | keysym::F7 | keysym::F8 | keysym::F9 | keysym::F10
+        ) {
+            let out = self.commit_composing_with_fn_key(ev.sym);
+            return self.build_response(true, out, 0);
+        }
+
+        // #6 Opt-in Dynamic Completion: Tab completes the suggested reading!
+        if ev.sym == keysym::TAB && self.config.enable_dynamic_completion {
+            let mut completed = false;
+            if let Phase::Composing {
+                kana,
+                cursor_char,
+                romaji,
+                completion,
+                ..
+            } = &mut self.phase
+            {
+                if let Some((comp_reading, _)) = completion.take() {
+                    romaji.clear();
+                    *kana = comp_reading;
+                    *cursor_char = kana.chars().count();
+                    completed = true;
+                }
+            }
+            if completed {
+                self.refresh_completion(engine);
+                return self.build_response(true, String::new(), 0);
+            }
+        }
+
+        // #3 Mid-string cursor movement in `Composing`
+        if self.handle_composing_cursor_keys(ev) {
+            return self.build_response(true, String::new(), 0);
         }
 
         // Enter or Ctrl-j commits raw reading without conversion
         if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
-            let commit = if let Phase::Composing {
-                kana,
-                romaji,
-                okuri_kana,
-                okuri_romaji,
-                abbrev,
-            } = &mut self.phase
-            {
-                if *abbrev {
-                    kana.clone()
-                } else {
-                    let mut s = kana.clone();
-                    s.push_str(&romaji.flush_all());
-                    if let Some(ok) = okuri_kana {
-                        s.push_str(ok);
-                        s.push_str(&okuri_romaji.flush_all());
-                    }
-                    self.apply_kana_mode(&s)
-                }
-            } else {
-                String::new()
-            };
-            self.phase = Phase::Idle;
-            self.sticky_armed = false;
+            let commit = self.extract_and_clear_composing_for_raw_commit();
             self.append_rolling_left(&commit);
-            return self.build_response(true, commit);
+            return self.build_response(true, commit, 0);
         }
 
-        // Backspace edits composing buffer
-        if ev.sym == keysym::BACKSPACE {
-            if self.sticky_armed {
+        // Backspace / Delete
+        if ev.sym == keysym::BACKSPACE || ev.sym == keysym::DELETE {
+            if ev.sym == keysym::BACKSPACE && self.sticky_armed {
                 self.sticky_armed = false;
-                return self.build_response(true, String::new());
+                return self.build_response(true, String::new(), 0);
             }
-            let mut should_idle = false;
-            if let Phase::Composing {
-                kana,
-                romaji,
-                okuri_kana,
-                okuri_romaji,
-                ..
-            } = &mut self.phase
-            {
-                if okuri_romaji.pop_char() {
-                    // removed pending okuri romaji
-                } else if let Some(ok) = okuri_kana {
-                    if ok.pop().is_none() {
-                        *okuri_kana = None;
-                    }
-                } else if romaji.pop_char() {
-                    // removed pending stem romaji
-                } else if kana.pop().is_none() {
-                    should_idle = true;
-                }
-            }
-            if should_idle {
-                self.phase = Phase::Idle;
-            }
-            return self.build_response(true, String::new());
+            self.handle_composing_erase(ev.sym == keysym::DELETE);
+            self.refresh_completion(engine);
+            return self.build_response(true, String::new(), 0);
         }
 
         // Space or Henkan triggers conversion!
@@ -675,107 +857,157 @@ impl ImeSession {
         }
 
         let Some(ch) = ev.unicode else {
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         };
         if ev.ctrl || ch.is_control() {
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        // Abbrev mode (`▽/`): accept raw ASCII characters directly
+        // Abbrev mode (`▽/`): accept raw ASCII directly at cursor
         let is_abbrev = matches!(self.phase, Phase::Composing { abbrev: true, .. });
         if is_abbrev {
-            if let Phase::Composing { kana, .. } = &mut self.phase {
-                kana.push(ch);
+            if let Phase::Composing {
+                kana,
+                cursor_char,
+                raw_ascii,
+                ..
+            } = &mut self.phase
+            {
+                insert_at_char(kana, *cursor_char, &ch.to_string());
+                *cursor_char += 1;
+                raw_ascii.push(ch);
             }
-            return self.build_response(true, String::new());
+            self.refresh_completion(engine);
+            return self.build_response(true, String::new(), 0);
         }
 
-        // `q` in `▽` converts composing buffer directly to Katakana (or opposite kana) and commits!
+        // `q` in `▽` converts composing buffer directly to Katakana and commits (unless Meltype English word!)
         if ch == 'q' && !ev.shift && !self.sticky_armed {
             let can_q = match &self.phase {
-                Phase::Composing { romaji, okuri_kana, .. } => {
-                    okuri_kana.is_none() && (romaji.is_empty() || romaji.pending() == "n")
+                Phase::Composing {
+                    kana,
+                    romaji,
+                    okuri_kana,
+                    ..
+                } => {
+                    okuri_kana.is_none()
+                        && !is_romaji_broken(kana, romaji.pending())
+                        && (romaji.is_empty() || romaji.pending() == "n")
                 }
                 _ => false,
             };
             if can_q {
-                let mut text = String::new();
-                if let Phase::Composing { kana, romaji, .. } = &mut self.phase {
-                    text.push_str(kana);
-                    text.push_str(&romaji.flush_for_convert());
-                }
+                let text = self.extract_composing_text();
                 let out = match self.mode {
                     InputMode::Hiragana => hira_to_kata(&text),
-                    InputMode::Katakana => text,
-                    InputMode::Latin => text,
+                    _ => text,
                 };
                 self.phase = Phase::Idle;
                 self.append_rolling_left(&out);
-                return self.build_response(true, out);
+                return self.build_response(true, out, 0);
             }
         }
 
-        // Sticky shift mid-word arms explicit SKK okuri (`▽stem*okuri`)
+        // Sticky shift mid-word arms explicit SKK okuri
         if self.config.sticky_shift == Some(ch) && !ev.shift {
             self.sticky_armed = !self.sticky_armed;
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        // Shift + letter (or sticky_armed + letter) mid-word -> explicit SKK okuri!
-        let trigger_okuri =
+        // Shift + letter (or sticky_armed + letter) mid-word:
+        // - If stem is already broken romaji / ASCII (Meltype bilingual, e.g. `Type` + `S` -> `TypeScript`,
+        //   `Git` + `H` -> `GitHub`), keep typing CamelCase English cleanly!
+        // - If stem is clean Japanese kana (e.g. `と` + `R` -> `▽と*る`), trigger explicit SKK okuri!
+        let mid_shift_alpha =
             (ch.is_ascii_uppercase() || (self.sticky_armed && ch.is_ascii_alphabetic()))
                 && ch.is_ascii_alphabetic();
-        if trigger_okuri {
+        if mid_shift_alpha {
+            let sticky_was_armed = self.sticky_armed;
             self.sticky_armed = false;
             let mut auto_convert = false;
+            let rules = self.romaji_rules.clone();
+            let bilingual_on = self.config.enable_bilingual_shift;
+
             if let Phase::Composing {
                 kana,
+                cursor_char,
                 romaji,
+                raw_ascii,
+                explicit_camelcase,
                 okuri_kana,
                 okuri_romaji,
                 ..
             } = &mut self.phase
             {
-                let fl = romaji.flush_for_convert();
-                kana.push_str(&fl);
-                if !kana.is_empty() {
-                    // Handle geminate consonant in SKK okuri (e.g. `KaTte` where pending `t` was typed)
-                    if romaji.pending().len() == 1 && romaji.pending().chars().next() == Some(ch.to_ascii_lowercase()) {
-                        kana.push('っ');
-                        romaji.clear();
-                    }
-                    let ok_buf = okuri_kana.get_or_insert_with(String::new);
-                    let emitted = okuri_romaji.push_char(ch.to_ascii_lowercase());
+                let stem_is_broken_or_ascii = romaji.had_dropped_alpha()
+                    || is_romaji_broken(kana, romaji.pending())
+                    || kana.chars().any(|c| c.is_ascii());
+
+                if bilingual_on && !sticky_was_armed && stem_is_broken_or_ascii {
+                    // Meltype CamelCase English continuation (e.g. `TypeScript`, `GitHub`, `ChatGPT`)
+                    *explicit_camelcase = true;
+                    raw_ascii.push(ch);
+                    let emitted = romaji.push_char_with(&rules, ch.to_ascii_lowercase());
                     if !emitted.is_empty() {
-                        ok_buf.push_str(&emitted);
-                        if okuri_romaji.is_empty() {
-                            auto_convert = true;
-                        }
+                        insert_at_char(kana, *cursor_char, &emitted);
+                        *cursor_char += emitted.chars().count();
                     }
                 } else {
-                    // Stem still empty -> just keep typing into stem
-                    kana.push_str(&romaji.push_char(ch.to_ascii_lowercase()));
+                    // Classic SKK explicit okuri on clean kana stem
+                    let fl = romaji.flush_for_convert();
+                    if !fl.is_empty() {
+                        insert_at_char(kana, *cursor_char, &fl);
+                        *cursor_char += fl.chars().count();
+                    }
+                    if !kana.is_empty() {
+                        if romaji.pending().len() == 1
+                            && romaji.pending().chars().next() == Some(ch.to_ascii_lowercase())
+                        {
+                            insert_at_char(kana, *cursor_char, "っ");
+                            *cursor_char += 1;
+                            romaji.clear();
+                        }
+                        let ok_buf = okuri_kana.get_or_insert_with(String::new);
+                        let emitted = okuri_romaji.push_char_with(&rules, ch.to_ascii_lowercase());
+                        if !emitted.is_empty() {
+                            ok_buf.push_str(&emitted);
+                            if okuri_romaji.is_empty() {
+                                auto_convert = true;
+                            }
+                        }
+                    } else {
+                        raw_ascii.push(ch);
+                        let emitted = romaji.push_char_with(&rules, ch.to_ascii_lowercase());
+                        if !emitted.is_empty() {
+                            insert_at_char(kana, *cursor_char, &emitted);
+                            *cursor_char += emitted.chars().count();
+                        }
+                    }
                 }
             }
             if auto_convert {
                 return self.skk_trigger_convert(engine, ev.surrounding_left.as_deref());
             }
-            return self.build_response(true, String::new());
+            self.refresh_completion(engine);
+            return self.build_response(true, String::new(), 0);
         }
 
-        // Normal letter inside `▽`
+        // Normal char inside `▽`
         self.sticky_armed = false;
         let mut auto_convert = false;
+        let rules = self.romaji_rules.clone();
         if let Phase::Composing {
             kana,
+            cursor_char,
             romaji,
+            raw_ascii,
             okuri_kana,
             okuri_romaji,
             ..
         } = &mut self.phase
         {
             if let Some(ok_buf) = okuri_kana {
-                let emitted = okuri_romaji.push_char(ch.to_ascii_lowercase());
+                let emitted = okuri_romaji.push_char_with(&rules, ch.to_ascii_lowercase());
                 if !emitted.is_empty() {
                     ok_buf.push_str(&emitted);
                     if okuri_romaji.is_empty() {
@@ -783,13 +1015,29 @@ impl ImeSession {
                     }
                 }
             } else {
-                kana.push_str(&romaji.push_char(ch.to_ascii_lowercase()));
+                raw_ascii.push(ch);
+                if ch.is_ascii_digit() {
+                    let fl = romaji.flush_all();
+                    if !fl.is_empty() {
+                        insert_at_char(kana, *cursor_char, &fl);
+                        *cursor_char += fl.chars().count();
+                    }
+                    insert_at_char(kana, *cursor_char, &ch.to_string());
+                    *cursor_char += 1;
+                } else {
+                    let emitted = romaji.push_char_with(&rules, ch.to_ascii_lowercase());
+                    if !emitted.is_empty() {
+                        insert_at_char(kana, *cursor_char, &emitted);
+                        *cursor_char += emitted.chars().count();
+                    }
+                }
             }
         }
         if auto_convert {
             return self.skk_trigger_convert(engine, ev.surrounding_left.as_deref());
         }
-        self.build_response(true, String::new())
+        self.refresh_completion(engine);
+        self.build_response(true, String::new(), 0)
     }
 
     fn skk_trigger_convert(
@@ -797,53 +1045,127 @@ impl ImeSession {
         engine: &SuzuriSkkEngine,
         surrounding_left: Option<&str>,
     ) -> ImeResponse {
-        let (reading, explicit_okuri, abbrev) = match &mut self.phase {
-            Phase::Composing {
-                kana,
-                romaji,
-                okuri_kana,
-                okuri_romaji,
-                abbrev,
-            } => {
-                if !*abbrev {
-                    kana.push_str(&romaji.flush_for_convert());
-                    if let Some(ok) = okuri_kana {
-                        ok.push_str(&okuri_romaji.flush_for_convert());
+        let (reading, raw_ascii, explicit_camelcase, romaji_broken, explicit_okuri, abbrev) =
+            match &mut self.phase {
+                Phase::Composing {
+                    kana,
+                    cursor_char,
+                    romaji,
+                    raw_ascii,
+                    explicit_camelcase,
+                    okuri_kana,
+                    okuri_romaji,
+                    abbrev,
+                    ..
+                } => {
+                    let broken = !*abbrev
+                        && (romaji.had_dropped_alpha() || is_romaji_broken(kana, romaji.pending()));
+                    if !*abbrev {
+                        let fl = romaji.flush_for_convert();
+                        if !fl.is_empty() {
+                            insert_at_char(kana, *cursor_char, &fl);
+                            *cursor_char += fl.chars().count();
+                        }
+                        if let Some(ok) = okuri_kana {
+                            ok.push_str(&okuri_romaji.flush_for_convert());
+                        }
                     }
+                    (
+                        kana.clone(),
+                        raw_ascii.clone(),
+                        *explicit_camelcase,
+                        broken,
+                        okuri_kana.clone(),
+                        *abbrev,
+                    )
                 }
-                (kana.clone(), okuri_kana.clone(), *abbrev)
-            }
-            _ => return self.build_response(false, String::new()),
-        };
+                _ => return self.build_response(false, String::new(), 0),
+            };
 
-        if reading.is_empty() {
+        if reading.is_empty() && raw_ascii.is_empty() {
             self.phase = Phase::Idle;
-            return self.build_response(true, " ".to_string());
+            return self.build_response(true, " ".to_string(), 0);
         }
 
         let left_ctx = self.effective_left_context(surrounding_left);
-        let req = ConvertRequest {
-            left_context: &left_ctx,
-            global_context: &[],
-            reading: &reading,
-            okuri: explicit_okuri.as_deref(),
-            // Implicit okuri ON when no explicit okuri was given (the core suzuri-skk superpower!)
-            allow_implicit_okuri: Some(explicit_okuri.is_none() && !abbrev),
+        let mut ranked: Vec<RankedCandidate> = Vec::new();
+
+        // 1. Dynamic numeric conversion (#10: e.g. `2026ねん`, `300えん`)
+        if !abbrev && explicit_okuri.is_none() {
+            let num_cands = dynamic_numeric_candidates(engine, &left_ctx, &reading);
+            ranked.extend(num_cands);
+        }
+
+        // 2. Meltype-style Bilingual English/Tech candidates (ONLY in Shift `▽` mode when enabled!)
+        let en_cands = if self.config.enable_bilingual_shift
+            && !abbrev
+            && explicit_okuri.is_none()
+            && !raw_ascii.is_empty()
+        {
+            generate_bilingual_english_candidates(
+                engine,
+                &left_ctx,
+                &raw_ascii,
+                romaji_broken,
+                explicit_camelcase,
+            )
+        } else {
+            Vec::new()
         };
-        let ranked = engine.convert(&req);
-        if ranked.is_empty() {
-            // No candidates at all -> enter inline user dictionary registration!
-            self.phase = Phase::Registering {
-                reading,
-                surface: String::new(),
-                romaji: RomajiBuffer::new(),
+
+        // 3. Normal Japanese conversion via `suzuri-skk` (skip broken romaji fallback clutter when English matched!)
+        if !romaji_broken || en_cands.is_empty() {
+            let req = ConvertRequest {
+                left_context: &left_ctx,
+                global_context: &[],
+                reading: &reading,
+                okuri: explicit_okuri.as_deref(),
+                allow_implicit_okuri: Some(explicit_okuri.is_none() && !abbrev),
             };
-            return self.build_response(true, String::new());
+            let jp = engine.convert(&req);
+            for c in jp {
+                if !ranked.iter().any(|x| x.candidate.surface == c.candidate.surface) {
+                    ranked.push(c);
+                }
+            }
+        }
+
+        // 4. Fuse Meltype English candidates into candidate pool
+        for ec in en_cands {
+            if !ranked.iter().any(|x| x.candidate.surface == ec.candidate.surface) {
+                ranked.push(ec);
+            }
+        }
+
+        // 5. Dynamic date/time candidates (#10: `きょう`, `あした`, `いま`, `にちじ`, etc.)
+        if !abbrev && explicit_okuri.is_none() {
+            for dc in dynamic_date_candidates(&reading) {
+                if !ranked.iter().any(|x| x.candidate.surface == dc.candidate.surface) {
+                    ranked.push(dc);
+                }
+            }
+        }
+
+        // Re-sort combined pool by `total_score` descending
+        ranked.sort_by(|a, b| {
+            b.total_score
+                .partial_cmp(&a.total_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        if ranked.is_empty() {
+            self.enter_recursive_registration(reading);
+            return self.build_response(true, String::new(), 0);
         }
 
         let top_pred = ranked.first().map(|r| r.candidate.surface.clone());
+        let seg_reading = if romaji_broken && !raw_ascii.is_empty() {
+            raw_ascii.to_ascii_lowercase()
+        } else {
+            reading.clone()
+        };
         let seg = ConvertSegmentState {
-            reading: reading.clone(),
+            reading: seg_reading,
             candidates: ranked,
             selected: 0,
             top_predicted: top_pred,
@@ -853,62 +1175,51 @@ impl ImeSession {
             active_seg: 0,
             explicit_okuri,
             orig_reading: reading,
+            orig_raw_ascii: raw_ascii,
             orig_abbrev: abbrev,
             left_context: left_ctx,
         };
-        self.build_response(true, String::new())
+        self.build_response(true, String::new(), 0)
     }
 
-    fn skk_handle_converting(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        let page_size = self.config.page_size.clamp(1, 9);
+    fn skk_handle_converting(
+        &mut self,
+        engine: &mut SuzuriSkkEngine,
+        user_dict: Option<&mut UserDictStore>,
+        ev: &KeyEvent,
+    ) -> ImeResponse {
+        let page_size = self.effective_page_size();
 
-        // Ctrl-r: jump straight to inline user dictionary registration for current reading
-        if ev.ctrl && ev.sym == 0x0072 {
+        // #7 `X` (Shift+X): purge current candidate from user dictionary!
+        if !ev.ctrl && ev.unicode == Some('X') {
+            return self.purge_current_candidate(engine, user_dict);
+        }
+
+        // Ctrl-r: jump straight to recursive user dictionary registration
+        if ev.ctrl && ev.sym == 0x0072 && !self.is_nested {
             let reading = match &self.phase {
                 Phase::Converting { orig_reading, .. } => orig_reading.clone(),
                 _ => String::new(),
             };
             if !reading.is_empty() {
-                self.phase = Phase::Registering {
-                    reading,
-                    surface: String::new(),
-                    romaji: RomajiBuffer::new(),
-                };
-                return self.build_response(true, String::new());
+                self.enter_recursive_registration(reading);
+                return self.build_response(true, String::new(), 0);
             }
         }
 
-        // Cancel conversion back to `▽` composing (Esc / Ctrl-g / Backspace)
+        // Cancel conversion back to `▽` composing
         if ev.sym == keysym::ESCAPE
             || (ev.ctrl && ev.sym == 0x0067)
             || ev.sym == keysym::BACKSPACE
         {
-            if let Phase::Converting {
-                orig_reading,
-                orig_abbrev,
-                explicit_okuri,
-                ..
-            } = &self.phase
-            {
-                let mut kana = orig_reading.clone();
-                if let Some(ok) = explicit_okuri {
-                    kana.push_str(ok);
-                }
-                self.phase = Phase::Composing {
-                    kana,
-                    romaji: RomajiBuffer::new(),
-                    okuri_kana: None,
-                    okuri_romaji: RomajiBuffer::new(),
-                    abbrev: *orig_abbrev,
-                };
-            }
-            return self.build_response(true, String::new());
+            self.cancel_converting_to_composing();
+            return self.build_response(true, String::new(), 0);
         }
 
         // Commit on Enter or Ctrl-j
         if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
             let commit = self.commit_converting(engine);
-            return self.build_response(true, commit);
+            return self.build_response(true, commit, 0);
         }
 
         // Next candidate: Space / Down / Tab / Henkan
@@ -928,20 +1239,17 @@ impl ImeSession {
                 if let Some(seg) = segments.get_mut(*active_seg) {
                     if seg.selected + 1 < seg.candidates.len() {
                         seg.selected += 1;
-                    } else {
-                        // Cycled past end -> offer inline dictionary registration!
+                    } else if !self.is_nested {
                         enter_register = Some(orig_reading.clone());
+                    } else {
+                        seg.selected = 0;
                     }
                 }
             }
             if let Some(reading) = enter_register {
-                self.phase = Phase::Registering {
-                    reading,
-                    surface: String::new(),
-                    romaji: RomajiBuffer::new(),
-                };
+                self.enter_recursive_registration(reading);
             }
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
         // Previous candidate: Up / Shift-Tab / `x`
@@ -949,13 +1257,10 @@ impl ImeSession {
             || ev.sym == keysym::ISO_LEFT_TAB
             || (!ev.ctrl && !ev.shift && ev.unicode == Some('x'))
         {
-            let mut cancel_back = None;
+            let mut should_cancel = false;
             if let Phase::Converting {
                 segments,
                 active_seg,
-                orig_reading,
-                orig_abbrev,
-                explicit_okuri,
                 ..
             } = &mut self.phase
             {
@@ -963,383 +1268,17 @@ impl ImeSession {
                     if seg.selected > 0 {
                         seg.selected -= 1;
                     } else {
-                        let mut kana = orig_reading.clone();
-                        if let Some(ok) = explicit_okuri {
-                            kana.push_str(ok);
-                        }
-                        cancel_back = Some((kana, *orig_abbrev));
+                        should_cancel = true;
                     }
                 }
             }
-            if let Some((kana, abbrev)) = cancel_back {
-                self.phase = Phase::Composing {
-                    kana,
-                    romaji: RomajiBuffer::new(),
-                    okuri_kana: None,
-                    okuri_romaji: RomajiBuffer::new(),
-                    abbrev,
-                };
+            if should_cancel {
+                self.cancel_converting_to_composing();
             }
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
         // Page Down / Page Up
-        if ev.sym == keysym::PAGE_DOWN || ev.sym == keysym::PAGE_UP {
-            if let Phase::Converting {
-                segments,
-                active_seg,
-                ..
-            } = &mut self.phase
-            {
-                if let Some(seg) = segments.get_mut(*active_seg) {
-                    if ev.sym == keysym::PAGE_DOWN {
-                        seg.selected = (seg.selected + page_size).min(seg.candidates.len().saturating_sub(1));
-                    } else {
-                        seg.selected = seg.selected.saturating_sub(page_size);
-                    }
-                }
-            }
-            return self.build_response(true, String::new());
-        }
-
-        // Number key 1..=9 selects candidate on current page immediately!
-        if !ev.ctrl && !ev.shift {
-            if let Some(ch) = ev.unicode {
-                if ('1'..='9').contains(&ch) {
-                    let idx = (ch as usize) - ('1' as usize);
-                    if idx < page_size {
-                        return self.select_candidate_on_page(engine, idx);
-                    }
-                }
-            }
-        }
-
-        // SKK signature flow: any other printable key auto-commits current candidate AND processes the new key!
-        if !ev.ctrl {
-            if let Some(ch) = ev.unicode {
-                if !ch.is_control() {
-                    let committed = self.commit_converting(engine);
-                    let mut next_ev = ev.clone();
-                    // Update surrounding context with the just-committed surface!
-                    next_ev.surrounding_left = Some(self.rolling_left.clone());
-                    let mut resp = self.skk_handle_idle(engine, &next_ev);
-                    let mut combined = committed;
-                    combined.push_str(&resp.commit);
-                    resp.commit = combined;
-                    resp.handled = true;
-                    return resp;
-                }
-            }
-        }
-
-        self.build_response(true, String::new())
-    }
-
-    // -------------------------------------------------------------------------
-    // Mode 2: Standard Japanese IME (`Standard`)
-    // -------------------------------------------------------------------------
-
-    fn handle_standard(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        match self.phase {
-            Phase::Idle => self.std_handle_idle(engine, ev),
-            Phase::Composing { .. } => self.std_handle_composing(engine, ev),
-            Phase::Converting { .. } => self.std_handle_converting(engine, ev),
-            Phase::Registering { .. } => self.build_response(false, String::new()),
-        }
-    }
-
-    fn std_handle_idle(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        if ev.ctrl {
-            return self.build_response(false, String::new());
-        }
-        match ev.sym {
-            keysym::BACKSPACE => {
-                self.rolling_left.pop();
-                return self.build_response(false, String::new());
-            }
-            keysym::RETURN => {
-                self.rolling_left.clear();
-                return self.build_response(false, String::new());
-            }
-            keysym::LEFT | keysym::RIGHT | keysym::UP | keysym::DOWN | keysym::HOME | keysym::END => {
-                if ev.surrounding_left.as_deref().unwrap_or("").is_empty() {
-                    self.rolling_left.clear();
-                }
-                return self.build_response(false, String::new());
-            }
-            keysym::EISU_TOGGLE => {
-                self.mode = InputMode::Latin;
-                return self.build_response(true, String::new());
-            }
-            _ => {}
-        }
-
-        let Some(ch) = ev.unicode else {
-            return self.build_response(false, String::new());
-        };
-        if ch.is_control() {
-            return self.build_response(false, String::new());
-        }
-
-        // Alphabetic or romaji-punctuation starts Composing immediately!
-        if ch.is_ascii_alphabetic() || matches!(ch, ',' | '.' | '-' | '[' | ']') {
-            let mut romaji = RomajiBuffer::new();
-            let kana = romaji.push_char(ch.to_ascii_lowercase());
-            self.phase = Phase::Composing {
-                kana,
-                romaji,
-                okuri_kana: None,
-                okuri_romaji: RomajiBuffer::new(),
-                abbrev: false,
-            };
-            let _ = engine;
-            return self.build_response(true, String::new());
-        }
-
-        // Space/digits/other symbols pass through (updating rolling context)
-        self.append_rolling_left(&ch.to_string());
-        self.build_response(false, String::new())
-    }
-
-    fn std_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        // Cancel composing
-        if ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067) {
-            self.phase = Phase::Idle;
-            return self.build_response(true, String::new());
-        }
-
-        // Function keys F6-F10: immediate Hiragana / Katakana / Fullwidth / ASCII commit
-        if matches!(ev.sym, keysym::F6 | keysym::F7 | keysym::F9 | keysym::F10) {
-            let raw = self.extract_composing_text();
-            let out = match ev.sym {
-                keysym::F6 => raw,
-                keysym::F7 => hira_to_kata(&raw),
-                keysym::F9 => ascii_to_fullwidth(&raw),
-                keysym::F10 => raw,
-                _ => raw,
-            };
-            self.phase = Phase::Idle;
-            self.append_rolling_left(&out);
-            return self.build_response(true, out);
-        }
-
-        // Enter commits composing hiragana/katakana directly
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
-            let raw = self.extract_composing_text();
-            let out = self.apply_kana_mode(&raw);
-            self.phase = Phase::Idle;
-            self.append_rolling_left(&out);
-            return self.build_response(true, out);
-        }
-
-        // Backspace
-        if ev.sym == keysym::BACKSPACE {
-            let mut become_idle = false;
-            if let Phase::Composing { kana, romaji, .. } = &mut self.phase {
-                if !romaji.pop_char() && kana.pop().is_none() {
-                    become_idle = true;
-                }
-                if kana.is_empty() && romaji.is_empty() {
-                    become_idle = true;
-                }
-            }
-            if become_idle {
-                self.phase = Phase::Idle;
-            }
-            return self.build_response(true, String::new());
-        }
-
-        // Space / Henkan -> Segment + Convert!
-        if ev.sym == keysym::SPACE || ev.sym == keysym::HENKAN {
-            let reading = self.extract_composing_text();
-            if reading.is_empty() {
-                self.phase = Phase::Idle;
-                return self.build_response(true, " ".to_string());
-            }
-            return self.std_trigger_convert(engine, &reading, ev.surrounding_left.as_deref());
-        }
-
-        // Printable input continues composing
-        if !ev.ctrl {
-            if let Some(ch) = ev.unicode {
-                if !ch.is_control() {
-                    if let Phase::Composing { kana, romaji, .. } = &mut self.phase {
-                        if ch.is_ascii_alphabetic()
-                            || matches!(ch, ',' | '.' | '-' | '[' | ']' | '\'')
-                        {
-                            kana.push_str(&romaji.push_char(ch.to_ascii_lowercase()));
-                        } else {
-                            kana.push_str(&romaji.flush_for_convert());
-                            romaji.clear();
-                            kana.push(ch);
-                        }
-                    }
-                    return self.build_response(true, String::new());
-                }
-            }
-        }
-
-        self.build_response(true, String::new())
-    }
-
-    fn std_trigger_convert(
-        &mut self,
-        engine: &SuzuriSkkEngine,
-        reading: &str,
-        surrounding_left: Option<&str>,
-    ) -> ImeResponse {
-        let base_left = self.effective_left_context(surrounding_left);
-        let seg_readings = segment_reading(engine, reading);
-        let segments = self.convert_all_segments(engine, &base_left, &seg_readings);
-        self.phase = Phase::Converting {
-            segments,
-            active_seg: 0,
-            explicit_okuri: None,
-            orig_reading: reading.to_string(),
-            orig_abbrev: false,
-            left_context: base_left,
-        };
-        self.build_response(true, String::new())
-    }
-
-    fn convert_all_segments(
-        &self,
-        engine: &SuzuriSkkEngine,
-        base_left: &str,
-        seg_readings: &[String],
-    ) -> Vec<ConvertSegmentState> {
-        let mut out = Vec::with_capacity(seg_readings.len());
-        let mut running_left = base_left.to_string();
-        for r in seg_readings {
-            let cands = convert_segment(engine, &running_left, r);
-            let top = cands.first().map(|c| c.candidate.surface.clone());
-            if let Some(ref surf) = top {
-                running_left.push_str(surf);
-            }
-            out.push(ConvertSegmentState {
-                reading: r.clone(),
-                candidates: cands,
-                selected: 0,
-                top_predicted: top,
-            });
-        }
-        out
-    }
-
-    fn std_handle_converting(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        let page_size = self.config.page_size.clamp(1, 9);
-
-        // Ctrl-r: register active segment reading
-        if ev.ctrl && ev.sym == 0x0072 {
-            let reading = match &self.phase {
-                Phase::Converting {
-                    segments,
-                    active_seg,
-                    ..
-                } => segments
-                    .get(*active_seg)
-                    .map(|s| s.reading.clone())
-                    .unwrap_or_default(),
-                _ => String::new(),
-            };
-            if !reading.is_empty() {
-                self.phase = Phase::Registering {
-                    reading,
-                    surface: String::new(),
-                    romaji: RomajiBuffer::new(),
-                };
-                return self.build_response(true, String::new());
-            }
-        }
-
-        // Cancel back to raw composing hiragana
-        if ev.sym == keysym::ESCAPE
-            || (ev.ctrl && ev.sym == 0x0067)
-            || ev.sym == keysym::BACKSPACE
-        {
-            if let Phase::Converting { orig_reading, .. } = &self.phase {
-                self.phase = Phase::Composing {
-                    kana: orig_reading.clone(),
-                    romaji: RomajiBuffer::new(),
-                    okuri_kana: None,
-                    okuri_romaji: RomajiBuffer::new(),
-                    abbrev: false,
-                };
-            }
-            return self.build_response(true, String::new());
-        }
-
-        // Commit all segments
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
-            let commit = self.commit_converting(engine);
-            return self.build_response(true, commit);
-        }
-
-        // Shift+Left / Shift+Right: shrink / grow active segment boundary by 1 char!
-        if ev.shift && (ev.sym == keysym::LEFT || ev.sym == keysym::RIGHT) {
-            self.std_resize_active_segment(engine, ev.sym == keysym::RIGHT);
-            return self.build_response(true, String::new());
-        }
-
-        // Left / Right: switch active segment
-        if !ev.shift && (ev.sym == keysym::LEFT || ev.sym == keysym::RIGHT) {
-            if let Phase::Converting {
-                segments,
-                active_seg,
-                ..
-            } = &mut self.phase
-            {
-                if ev.sym == keysym::LEFT {
-                    *active_seg = active_seg.saturating_sub(1);
-                } else if *active_seg + 1 < segments.len() {
-                    *active_seg += 1;
-                }
-            }
-            return self.build_response(true, String::new());
-        }
-
-        // Next / Previous candidate for active segment
-        if ev.sym == keysym::SPACE
-            || ev.sym == keysym::DOWN
-            || ev.sym == keysym::TAB
-            || ev.sym == keysym::HENKAN
-        {
-            if let Phase::Converting {
-                segments,
-                active_seg,
-                ..
-            } = &mut self.phase
-            {
-                if let Some(seg) = segments.get_mut(*active_seg) {
-                    if !seg.candidates.is_empty() {
-                        seg.selected = (seg.selected + 1) % seg.candidates.len();
-                    }
-                }
-            }
-            return self.build_response(true, String::new());
-        }
-
-        if ev.sym == keysym::UP || ev.sym == keysym::ISO_LEFT_TAB {
-            if let Phase::Converting {
-                segments,
-                active_seg,
-                ..
-            } = &mut self.phase
-            {
-                if let Some(seg) = segments.get_mut(*active_seg) {
-                    if !seg.candidates.is_empty() {
-                        seg.selected = if seg.selected == 0 {
-                            seg.candidates.len() - 1
-                        } else {
-                            seg.selected - 1
-                        };
-                    }
-                }
-            }
-            return self.build_response(true, String::new());
-        }
-
-        // Page Up / Down
         if ev.sym == keysym::PAGE_DOWN || ev.sym == keysym::PAGE_UP {
             if let Phase::Converting {
                 segments,
@@ -1356,17 +1295,497 @@ impl ImeSession {
                     }
                 }
             }
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        // Number key 1..=9 picks candidate on current page
+        // #8 Configurable candidate selection keys (`1..9` OR home-row `a s d f j k l`)
         if !ev.ctrl && !ev.shift {
             if let Some(ch) = ev.unicode {
-                if ('1'..='9').contains(&ch) {
-                    let idx = (ch as usize) - ('1' as usize);
-                    if idx < page_size {
-                        return self.select_candidate_on_page(engine, idx);
+                if let Some(idx) = self.parse_select_key(ch) {
+                    return self.select_candidate_on_page(engine, idx);
+                }
+            }
+        }
+
+        // SKK auto-commit on next printable key
+        if !ev.ctrl {
+            if let Some(ch) = ev.unicode {
+                if !ch.is_control() {
+                    let committed = self.commit_converting(engine);
+                    let mut next_ev = ev.clone();
+                    next_ev.surrounding_left = Some(self.rolling_left.clone());
+                    let mut resp = self.skk_handle_idle(&next_ev);
+                    let mut combined = committed;
+                    combined.push_str(&resp.commit);
+                    resp.commit = combined;
+                    resp.handled = true;
+                    return resp;
+                }
+            }
+        }
+
+        self.build_response(true, String::new(), 0)
+    }
+
+    // -------------------------------------------------------------------------
+    // Mode 2: Standard Japanese IME (`Standard`)
+    // -------------------------------------------------------------------------
+
+    fn handle_standard(
+        &mut self,
+        engine: &mut SuzuriSkkEngine,
+        user_dict: Option<&mut UserDictStore>,
+        ev: &KeyEvent,
+    ) -> ImeResponse {
+        match self.phase {
+            Phase::Idle => self.std_handle_idle(ev),
+            Phase::Composing { .. } => self.std_handle_composing(engine, ev),
+            Phase::Converting { .. } => self.std_handle_converting(engine, user_dict, ev),
+            Phase::Registering { .. } => self.build_response(false, String::new(), 0),
+        }
+    }
+
+    fn std_handle_idle(&mut self, ev: &KeyEvent) -> ImeResponse {
+        if ev.ctrl {
+            return self.build_response(false, String::new(), 0);
+        }
+        match ev.sym {
+            keysym::BACKSPACE => {
+                self.rolling_left.pop();
+                self.last_commit = None;
+                return self.build_response(false, String::new(), 0);
+            }
+            keysym::RETURN => {
+                self.rolling_left.clear();
+                self.last_commit = None;
+                return self.build_response(false, String::new(), 0);
+            }
+            keysym::LEFT | keysym::RIGHT | keysym::UP | keysym::DOWN | keysym::HOME | keysym::END => {
+                if ev.surrounding_left.as_deref().unwrap_or("").is_empty() {
+                    self.rolling_left.clear();
+                }
+                self.last_commit = None;
+                return self.build_response(false, String::new(), 0);
+            }
+            keysym::EISU_TOGGLE => {
+                self.mode = InputMode::Latin;
+                return self.build_response(true, String::new(), 0);
+            }
+            _ => {}
+        }
+
+        let Some(ch) = ev.unicode else {
+            return self.build_response(false, String::new(), 0);
+        };
+        if ch.is_control() {
+            return self.build_response(false, String::new(), 0);
+        }
+
+        if ch.is_ascii_alphabetic()
+            || matches!(ch, ',' | '.' | '-' | '[' | ']' | '!' | '?' | '(' | ')' | '~')
+        {
+            let mut romaji = RomajiBuffer::new();
+            let kana = romaji.push_char_with(&self.romaji_rules, ch.to_ascii_lowercase());
+            let cursor_char = kana.chars().count();
+            let mut raw_ascii = String::new();
+            raw_ascii.push(ch);
+            self.phase = Phase::Composing {
+                kana,
+                cursor_char,
+                romaji,
+                raw_ascii,
+                explicit_camelcase: false,
+                okuri_kana: None,
+                okuri_romaji: RomajiBuffer::new(),
+                abbrev: false,
+                completion: None,
+            };
+            self.last_commit = None;
+            return self.build_response(true, String::new(), 0);
+        }
+
+        self.append_rolling_left(&ch.to_string());
+        self.last_commit = None;
+        self.build_response(false, String::new(), 0)
+    }
+
+    fn std_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
+        if ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067) {
+            self.phase = Phase::Idle;
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // #1 Function keys F6-F10 with raw ASCII preservation (`rust` -> F10=`rust`, F9=`ｒｕｓｔ`, F8=`ﾙｽﾄ`)!
+        if matches!(
+            ev.sym,
+            keysym::F6 | keysym::F7 | keysym::F8 | keysym::F9 | keysym::F10
+        ) {
+            let out = self.commit_composing_with_fn_key(ev.sym);
+            return self.build_response(true, out, 0);
+        }
+
+        // #6 Opt-in Dynamic Completion (`Tab`)
+        if ev.sym == keysym::TAB && self.config.enable_dynamic_completion {
+            let mut completed = false;
+            if let Phase::Composing {
+                kana,
+                cursor_char,
+                romaji,
+                completion,
+                ..
+            } = &mut self.phase
+            {
+                if let Some((comp_reading, _)) = completion.take() {
+                    romaji.clear();
+                    *kana = comp_reading;
+                    *cursor_char = kana.chars().count();
+                    completed = true;
+                }
+            }
+            if completed {
+                self.refresh_completion(engine);
+                return self.build_response(true, String::new(), 0);
+            }
+        }
+
+        // #3 Mid-string cursor movement in Standard `Composing`
+        if self.handle_composing_cursor_keys(ev) {
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // Enter commits composing kana directly
+        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
+            let commit = self.extract_and_clear_composing_for_raw_commit();
+            self.append_rolling_left(&commit);
+            return self.build_response(true, commit, 0);
+        }
+
+        // Backspace / Delete
+        if ev.sym == keysym::BACKSPACE || ev.sym == keysym::DELETE {
+            self.handle_composing_erase(ev.sym == keysym::DELETE);
+            self.refresh_completion(engine);
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // Space / Henkan -> Segment + Convert!
+        if ev.sym == keysym::SPACE || ev.sym == keysym::HENKAN {
+            let (reading, raw_ascii) = match &mut self.phase {
+                Phase::Composing {
+                    kana,
+                    cursor_char,
+                    romaji,
+                    raw_ascii,
+                    ..
+                } => {
+                    let fl = romaji.flush_all();
+                    if !fl.is_empty() {
+                        insert_at_char(kana, *cursor_char, &fl);
+                        *cursor_char += fl.chars().count();
                     }
+                    (kana.clone(), raw_ascii.clone())
+                }
+                _ => (String::new(), String::new()),
+            };
+            if reading.is_empty() {
+                self.phase = Phase::Idle;
+                return self.build_response(true, " ".to_string(), 0);
+            }
+            return self.std_trigger_convert(
+                engine,
+                &reading,
+                &raw_ascii,
+                ev.surrounding_left.as_deref(),
+            );
+        }
+
+        // Printable input continues composing at cursor
+        if !ev.ctrl {
+            if let Some(ch) = ev.unicode {
+                if !ch.is_control() {
+                    let rules = self.romaji_rules.clone();
+                    if let Phase::Composing {
+                        kana,
+                        cursor_char,
+                        romaji,
+                        raw_ascii,
+                        ..
+                    } = &mut self.phase
+                    {
+                        raw_ascii.push(ch);
+                        if ch.is_ascii_alphabetic()
+                            || matches!(
+                                ch,
+                                ',' | '.' | '-' | '[' | ']' | '\'' | '!' | '?' | '(' | ')' | '~' | '/'
+                            )
+                        {
+                            let emitted = romaji.push_char_with(&rules, ch.to_ascii_lowercase());
+                            if !emitted.is_empty() {
+                                insert_at_char(kana, *cursor_char, &emitted);
+                                *cursor_char += emitted.chars().count();
+                            }
+                        } else {
+                            let fl = romaji.flush_for_convert();
+                            romaji.clear();
+                            if !fl.is_empty() {
+                                insert_at_char(kana, *cursor_char, &fl);
+                                *cursor_char += fl.chars().count();
+                            }
+                            insert_at_char(kana, *cursor_char, &ch.to_string());
+                            *cursor_char += 1;
+                        }
+                    }
+                    self.refresh_completion(engine);
+                    return self.build_response(true, String::new(), 0);
+                }
+            }
+        }
+
+        self.build_response(true, String::new(), 0)
+    }
+
+    fn std_trigger_convert(
+        &mut self,
+        engine: &SuzuriSkkEngine,
+        reading: &str,
+        raw_ascii: &str,
+        surrounding_left: Option<&str>,
+    ) -> ImeResponse {
+        let base_left = self.effective_left_context(surrounding_left);
+        let seg_readings = segment_reading(engine, reading);
+        let segments = self.convert_all_segments(engine, &base_left, &seg_readings);
+        self.phase = Phase::Converting {
+            segments,
+            active_seg: 0,
+            explicit_okuri: None,
+            orig_reading: reading.to_string(),
+            orig_raw_ascii: raw_ascii.to_string(),
+            orig_abbrev: false,
+            left_context: base_left,
+        };
+        self.build_response(true, String::new(), 0)
+    }
+
+    fn convert_all_segments(
+        &self,
+        engine: &SuzuriSkkEngine,
+        base_left: &str,
+        seg_readings: &[String],
+    ) -> Vec<ConvertSegmentState> {
+        let mut out = Vec::with_capacity(seg_readings.len());
+        let mut running_left = base_left.to_string();
+        for r in seg_readings {
+            let mut cands = Vec::new();
+            for nc in dynamic_numeric_candidates(engine, &running_left, r) {
+                cands.push(nc);
+            }
+            for sc in convert_segment(engine, &running_left, r) {
+                if !cands.iter().any(|x| x.candidate.surface == sc.candidate.surface) {
+                    cands.push(sc);
+                }
+            }
+            for dc in dynamic_date_candidates(r) {
+                if !cands.iter().any(|x| x.candidate.surface == dc.candidate.surface) {
+                    cands.push(dc);
+                }
+            }
+            let top = cands.first().map(|c| c.candidate.surface.clone());
+            if let Some(ref surf) = top {
+                running_left.push_str(surf);
+            }
+            out.push(ConvertSegmentState {
+                reading: r.clone(),
+                candidates: cands,
+                selected: 0,
+                top_predicted: top,
+            });
+        }
+        out
+    }
+
+    /// #5 Re-rank all segments AFTER `changed_idx` using the newly selected left context!
+    fn rerank_trailing_segments(&mut self, engine: &SuzuriSkkEngine, changed_idx: usize) {
+        let (base_left, trailing_readings, prefix_surfaces) = match &self.phase {
+            Phase::Converting {
+                segments,
+                left_context,
+                ..
+            } => {
+                if changed_idx + 1 >= segments.len() {
+                    return;
+                }
+                let prefix: String = segments[..=changed_idx]
+                    .iter()
+                    .filter_map(|s| s.candidates.get(s.selected))
+                    .map(|c| c.candidate.surface.as_str())
+                    .collect();
+                let tail: Vec<String> = segments[changed_idx + 1..]
+                    .iter()
+                    .map(|s| s.reading.clone())
+                    .collect();
+                (left_context.clone(), tail, prefix)
+            }
+            _ => return,
+        };
+
+        let mut running_left = base_left;
+        running_left.push_str(&prefix_surfaces);
+        let rebuilt_tail = self.convert_all_segments(engine, &running_left, &trailing_readings);
+        if let Phase::Converting { segments, .. } = &mut self.phase {
+            segments.truncate(changed_idx + 1);
+            segments.extend(rebuilt_tail);
+        }
+    }
+
+    fn std_handle_converting(
+        &mut self,
+        engine: &mut SuzuriSkkEngine,
+        user_dict: Option<&mut UserDictStore>,
+        ev: &KeyEvent,
+    ) -> ImeResponse {
+        let page_size = self.effective_page_size();
+
+        // #7 `X` (Shift+X): purge current candidate from user dict
+        if !ev.ctrl && ev.unicode == Some('X') {
+            return self.purge_current_candidate(engine, user_dict);
+        }
+
+        // Ctrl-r: recursive user dictionary registration for active segment
+        if ev.ctrl && ev.sym == 0x0072 && !self.is_nested {
+            let reading = match &self.phase {
+                Phase::Converting {
+                    segments,
+                    active_seg,
+                    ..
+                } => segments
+                    .get(*active_seg)
+                    .map(|s| s.reading.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            if !reading.is_empty() {
+                self.enter_recursive_registration(reading);
+                return self.build_response(true, String::new(), 0);
+            }
+        }
+
+        // Cancel back to raw composing hiragana
+        if ev.sym == keysym::ESCAPE
+            || (ev.ctrl && ev.sym == 0x0067)
+            || ev.sym == keysym::BACKSPACE
+        {
+            self.cancel_converting_to_composing();
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // Commit all segments
+        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
+            let commit = self.commit_converting(engine);
+            return self.build_response(true, commit, 0);
+        }
+
+        // Shift+Left / Shift+Right: shrink / grow active segment boundary by 1 char
+        if ev.shift && (ev.sym == keysym::LEFT || ev.sym == keysym::RIGHT) {
+            self.std_resize_active_segment(engine, ev.sym == keysym::RIGHT);
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // Left / Right: switch active segment
+        if !ev.shift && (ev.sym == keysym::LEFT || ev.sym == keysym::RIGHT) {
+            if let Phase::Converting {
+                segments,
+                active_seg,
+                ..
+            } = &mut self.phase
+            {
+                if ev.sym == keysym::LEFT {
+                    *active_seg = active_seg.saturating_sub(1);
+                } else if *active_seg + 1 < segments.len() {
+                    *active_seg += 1;
+                }
+            }
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // Next / Previous candidate for active segment (+ #5 real-time trailing re-rank!)
+        if ev.sym == keysym::SPACE
+            || ev.sym == keysym::DOWN
+            || ev.sym == keysym::TAB
+            || ev.sym == keysym::HENKAN
+        {
+            let mut changed = None;
+            if let Phase::Converting {
+                segments,
+                active_seg,
+                ..
+            } = &mut self.phase
+            {
+                if let Some(seg) = segments.get_mut(*active_seg) {
+                    if !seg.candidates.is_empty() {
+                        seg.selected = (seg.selected + 1) % seg.candidates.len();
+                        changed = Some(*active_seg);
+                    }
+                }
+            }
+            if let Some(idx) = changed {
+                self.rerank_trailing_segments(engine, idx);
+            }
+            return self.build_response(true, String::new(), 0);
+        }
+
+        if ev.sym == keysym::UP || ev.sym == keysym::ISO_LEFT_TAB {
+            let mut changed = None;
+            if let Phase::Converting {
+                segments,
+                active_seg,
+                ..
+            } = &mut self.phase
+            {
+                if let Some(seg) = segments.get_mut(*active_seg) {
+                    if !seg.candidates.is_empty() {
+                        seg.selected = if seg.selected == 0 {
+                            seg.candidates.len() - 1
+                        } else {
+                            seg.selected - 1
+                        };
+                        changed = Some(*active_seg);
+                    }
+                }
+            }
+            if let Some(idx) = changed {
+                self.rerank_trailing_segments(engine, idx);
+            }
+            return self.build_response(true, String::new(), 0);
+        }
+
+        if ev.sym == keysym::PAGE_DOWN || ev.sym == keysym::PAGE_UP {
+            let mut changed = None;
+            if let Phase::Converting {
+                segments,
+                active_seg,
+                ..
+            } = &mut self.phase
+            {
+                if let Some(seg) = segments.get_mut(*active_seg) {
+                    if ev.sym == keysym::PAGE_DOWN {
+                        seg.selected =
+                            (seg.selected + page_size).min(seg.candidates.len().saturating_sub(1));
+                    } else {
+                        seg.selected = seg.selected.saturating_sub(page_size);
+                    }
+                    changed = Some(*active_seg);
+                }
+            }
+            if let Some(idx) = changed {
+                self.rerank_trailing_segments(engine, idx);
+            }
+            return self.build_response(true, String::new(), 0);
+        }
+
+        // #8 Configurable candidate selection keys
+        if !ev.ctrl && !ev.shift {
+            if let Some(ch) = ev.unicode {
+                if let Some(idx) = self.parse_select_key(ch) {
+                    return self.select_candidate_on_page(engine, idx);
                 }
             }
         }
@@ -1378,7 +1797,7 @@ impl ImeSession {
                     let committed = self.commit_converting(engine);
                     let mut next_ev = ev.clone();
                     next_ev.surrounding_left = Some(self.rolling_left.clone());
-                    let mut resp = self.std_handle_idle(engine, &next_ev);
+                    let mut resp = self.std_handle_idle(&next_ev);
                     let mut combined = committed;
                     combined.push_str(&resp.commit);
                     resp.commit = combined;
@@ -1388,7 +1807,7 @@ impl ImeSession {
             }
         }
 
-        self.build_response(true, String::new())
+        self.build_response(true, String::new(), 0)
     }
 
     fn std_resize_active_segment(&mut self, engine: &SuzuriSkkEngine, grow: bool) {
@@ -1405,7 +1824,6 @@ impl ImeSession {
                     return;
                 }
                 if grow {
-                    // Take 1 char from the tail (everything after `idx`)
                     if idx + 1 >= cur_r.len() {
                         return;
                     }
@@ -1421,7 +1839,6 @@ impl ImeSession {
                         cur_r.extend(segment_reading(engine, &rem));
                     }
                 } else {
-                    // Shrink active segment by 1 char if len > 1
                     let mut chars: Vec<char> = cur_r[idx].chars().collect();
                     if chars.len() <= 1 {
                         return;
@@ -1441,12 +1858,11 @@ impl ImeSession {
             _ => return,
         };
 
-        // Keep already-chosen segments before `active_idx`, re-convert from `active_idx` onward
         let prefix_segs: Vec<ConvertSegmentState> = match &self.phase {
             Phase::Converting { segments, .. } => segments[..active_idx].to_vec(),
             _ => Vec::new(),
         };
-        let mut running_left = base_left.clone();
+        let mut running_left = base_left;
         for s in &prefix_segs {
             if let Some(c) = s.candidates.get(s.selected) {
                 running_left.push_str(&c.candidate.surface);
@@ -1467,8 +1883,19 @@ impl ImeSession {
     }
 
     // -------------------------------------------------------------------------
-    // Inline User Dictionary Registration
+    // #7 Recursive Inline User Dictionary Registration & `X` Purge
     // -------------------------------------------------------------------------
+
+    fn enter_recursive_registration(&mut self, reading: String) {
+        let mut nested = ImeSession::new(self.config.clone());
+        nested.romaji_rules = self.romaji_rules.clone();
+        nested.is_nested = true;
+        self.phase = Phase::Registering {
+            reading,
+            committed: String::new(),
+            nested: Box::new(nested),
+        };
+    }
 
     fn handle_registering(
         &mut self,
@@ -1476,41 +1903,41 @@ impl ImeSession {
         user_dict: Option<&mut UserDictStore>,
         ev: &KeyEvent,
     ) -> ImeResponse {
-        if ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067) {
+        // Cancel whole registration if nested is idle on Esc / Ctrl-g
+        let nested_idle = match &self.phase {
+            Phase::Registering { nested, .. } => nested.is_idle(),
+            _ => false,
+        };
+        if nested_idle && (ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067)) {
             self.phase = Phase::Idle;
             self.flash_aux = "辞書登録をキャンセルしました".to_string();
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        if ev.sym == keysym::BACKSPACE {
-            if let Phase::Registering {
-                surface, romaji, ..
-            } = &mut self.phase
-            {
-                if !romaji.pop_char() {
-                    surface.pop();
-                }
+        // Backspace when nested is idle deletes from committed registration text
+        if nested_idle && ev.sym == keysym::BACKSPACE {
+            if let Phase::Registering { committed, .. } = &mut self.phase {
+                committed.pop();
             }
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
-            let (reading, mut surface) = match &mut self.phase {
+        // Enter when nested is idle finalizes and saves the user dictionary entry!
+        if nested_idle && (ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a)) {
+            let (reading, surface) = match std::mem::replace(&mut self.phase, Phase::Idle) {
                 Phase::Registering {
-                    reading,
-                    surface,
-                    romaji,
-                } => {
-                    surface.push_str(&romaji.flush_all());
-                    (reading.clone(), surface.clone())
-                }
-                _ => return self.build_response(true, String::new()),
+                    reading, committed, ..
+                } => (reading, committed.trim().to_string()),
+                _ => return self.build_response(true, String::new(), 0),
             };
-            surface = surface.trim().to_string();
-            self.phase = Phase::Idle;
             if !reading.is_empty() && !surface.is_empty() {
                 if let Some(store) = user_dict {
-                    let _ = store.add_and_save(&mut engine.dict, &reading, &surface, Some("ユーザー登録"));
+                    let _ = store.add_and_save(
+                        &mut engine.dict,
+                        &reading,
+                        &surface,
+                        Some("ユーザー登録"),
+                    );
                 } else {
                     engine
                         .dict
@@ -1518,38 +1945,280 @@ impl ImeSession {
                 }
                 self.flash_aux = format!("辞書登録しました: {reading} → {surface}");
                 self.append_rolling_left(&surface);
-                return self.build_response(true, surface);
+                return self.build_response(true, surface, 0);
             }
-            return self.build_response(true, String::new());
+            return self.build_response(true, String::new(), 0);
         }
 
-        if !ev.ctrl {
-            if let Some(ch) = ev.unicode {
-                if !ch.is_control() {
-                    if let Phase::Registering {
-                        surface, romaji, ..
-                    } = &mut self.phase
-                    {
-                        // Allow direct non-ASCII or ASCII input (use romaji only for lowercase when desired?
-                        // Actually direct raw input lets users type English/kanji/pasted text cleanly!)
-                        surface.push_str(&romaji.flush_all());
-                        surface.push(ch);
+        // Otherwise delegate keystroke to the nested ImeSession (allows full kanji conversion!)
+        if let Phase::Registering {
+            committed, nested, ..
+        } = &mut self.phase
+        {
+            let sub_resp = nested.handle_key(engine, None, ev);
+            if !sub_resp.commit.is_empty() {
+                committed.push_str(&sub_resp.commit);
+            } else if !sub_resp.handled && !ev.ctrl {
+                // Direct pass-through chars (e.g. Latin mode or symbols) go into committed buffer
+                if let Some(ch) = ev.unicode {
+                    if !ch.is_control() {
+                        committed.push(ch);
                     }
                 }
             }
         }
-        self.build_response(true, String::new())
+        self.build_response(true, String::new(), 0)
+    }
+
+    fn purge_current_candidate(
+        &mut self,
+        engine: &mut SuzuriSkkEngine,
+        user_dict: Option<&mut UserDictStore>,
+    ) -> ImeResponse {
+        let target = match &self.phase {
+            Phase::Converting {
+                segments,
+                active_seg,
+                ..
+            } => segments.get(*active_seg).and_then(|seg| {
+                seg.candidates.get(seg.selected).map(|c| {
+                    (
+                        seg.reading.clone(),
+                        c.candidate.surface.clone(),
+                        c.candidate.source == CandidateSource::UserDict,
+                    )
+                })
+            }),
+            _ => None,
+        };
+        let Some((reading, surface, is_user)) = target else {
+            return self.build_response(true, String::new(), 0);
+        };
+        if !is_user {
+            self.flash_aux = format!("「{surface}」はシステム辞書語のため削除できません");
+            return self.build_response(true, String::new(), 0);
+        }
+        let removed = if let Some(store) = user_dict {
+            store
+                .remove_and_save(&mut engine.dict, &reading, &surface)
+                .unwrap_or(false)
+        } else {
+            engine.dict.remove_user_word(&reading, &surface)
+        };
+        if removed {
+            if let Phase::Converting {
+                segments,
+                active_seg,
+                ..
+            } = &mut self.phase
+            {
+                if let Some(seg) = segments.get_mut(*active_seg) {
+                    seg.candidates.retain(|c| c.candidate.surface != surface);
+                    if seg.selected >= seg.candidates.len() {
+                        seg.selected = seg.candidates.len().saturating_sub(1);
+                    }
+                    if seg.candidates.is_empty() {
+                        self.phase = Phase::Idle;
+                    }
+                }
+            }
+            self.flash_aux = format!("ユーザー辞書から削除しました: {reading} → {surface}");
+        }
+        self.build_response(true, String::new(), 0)
     }
 
     // -------------------------------------------------------------------------
-    // Shared Commit & View Builder
+    // Shared Composing / Cursor / Completion / Commit Helpers
     // -------------------------------------------------------------------------
+
+    fn handle_composing_cursor_keys(&mut self, ev: &KeyEvent) -> bool {
+        if ev.ctrl || ev.shift {
+            return false;
+        }
+        if !matches!(
+            ev.sym,
+            keysym::LEFT | keysym::RIGHT | keysym::HOME | keysym::END
+        ) {
+            return false;
+        }
+        if let Phase::Composing {
+            kana,
+            cursor_char,
+            romaji,
+            okuri_kana,
+            ..
+        } = &mut self.phase
+        {
+            if okuri_kana.is_some() {
+                return true;
+            }
+            // Flush pending romaji at cursor before moving cursor
+            let fl = romaji.flush_for_convert();
+            romaji.clear();
+            if !fl.is_empty() {
+                insert_at_char(kana, *cursor_char, &fl);
+                *cursor_char += fl.chars().count();
+            }
+            let max_c = kana.chars().count();
+            match ev.sym {
+                keysym::LEFT => *cursor_char = cursor_char.saturating_sub(1),
+                keysym::RIGHT => *cursor_char = (*cursor_char + 1).min(max_c),
+                keysym::HOME => *cursor_char = 0,
+                keysym::END => *cursor_char = max_c,
+                _ => {}
+            }
+            return true;
+        }
+        false
+    }
+
+    fn handle_composing_erase(&mut self, is_delete: bool) {
+        let mut should_idle = false;
+        if let Phase::Composing {
+            kana,
+            cursor_char,
+            romaji,
+            raw_ascii,
+            okuri_kana,
+            okuri_romaji,
+            ..
+        } = &mut self.phase
+        {
+            if is_delete {
+                if romaji.is_empty() && okuri_kana.is_none() {
+                    if *cursor_char < kana.chars().count() {
+                        remove_at_char(kana, *cursor_char);
+                    }
+                }
+            } else if okuri_romaji.pop_char() {
+                // popped pending okuri romaji
+            } else if let Some(ok) = okuri_kana {
+                if ok.pop().is_none() {
+                    *okuri_kana = None;
+                }
+            } else if romaji.pop_char() {
+                raw_ascii.pop();
+            } else if *cursor_char > 0 {
+                *cursor_char -= 1;
+                remove_at_char(kana, *cursor_char);
+                raw_ascii.pop();
+            } else if kana.is_empty() {
+                should_idle = true;
+            }
+            if kana.is_empty() && romaji.is_empty() && okuri_kana.is_none() {
+                should_idle = true;
+            }
+        }
+        if should_idle {
+            self.phase = Phase::Idle;
+        }
+    }
+
+    fn refresh_completion(&mut self, engine: &SuzuriSkkEngine) {
+        if !self.config.enable_dynamic_completion {
+            return;
+        }
+        if let Phase::Composing {
+            kana,
+            romaji,
+            okuri_kana,
+            completion,
+            ..
+        } = &mut self.phase
+        {
+            if okuri_kana.is_some() || !romaji.is_empty() || kana.chars().count() < 2 {
+                *completion = None;
+            } else {
+                *completion = engine.dict.prefix_completions(kana, 1).into_iter().next();
+            }
+        }
+    }
+
+    fn commit_composing_with_fn_key(&mut self, sym: u32) -> String {
+        let (kana_text, raw_ascii) = match &mut self.phase {
+            Phase::Composing {
+                kana,
+                cursor_char,
+                romaji,
+                raw_ascii,
+                okuri_kana,
+                okuri_romaji,
+                ..
+            } => {
+                let fl = romaji.flush_all();
+                if !fl.is_empty() {
+                    insert_at_char(kana, *cursor_char, &fl);
+                    *cursor_char += fl.chars().count();
+                }
+                let mut k = kana.clone();
+                if let Some(ok) = okuri_kana {
+                    k.push_str(ok);
+                    k.push_str(&okuri_romaji.flush_all());
+                }
+                (k, raw_ascii.clone())
+            }
+            _ => (String::new(), String::new()),
+        };
+        let out = match sym {
+            keysym::F6 => kana_text,
+            keysym::F7 => hira_to_kata(&kana_text),
+            keysym::F8 => hira_to_halfwidth_kata(&kana_text),
+            keysym::F9 => {
+                if !raw_ascii.is_empty() {
+                    ascii_to_fullwidth(&raw_ascii)
+                } else {
+                    ascii_to_fullwidth(&kana_text)
+                }
+            }
+            keysym::F10 => {
+                if !raw_ascii.is_empty() {
+                    raw_ascii
+                } else {
+                    kana_text
+                }
+            }
+            _ => kana_text,
+        };
+        self.phase = Phase::Idle;
+        self.append_rolling_left(&out);
+        out
+    }
+
+    fn cancel_converting_to_composing(&mut self) {
+        if let Phase::Converting {
+            orig_reading,
+            orig_raw_ascii,
+            orig_abbrev,
+            explicit_okuri,
+            ..
+        } = &self.phase
+        {
+            let mut kana = orig_reading.clone();
+            if let Some(ok) = explicit_okuri {
+                kana.push_str(ok);
+            }
+            let c_len = kana.chars().count();
+            self.phase = Phase::Composing {
+                kana,
+                cursor_char: c_len,
+                romaji: RomajiBuffer::new(),
+                raw_ascii: orig_raw_ascii.clone(),
+                explicit_camelcase: false,
+                okuri_kana: None,
+                okuri_romaji: RomajiBuffer::new(),
+                abbrev: *orig_abbrev,
+                completion: None,
+            };
+        }
+    }
 
     fn commit_converting(&mut self, engine: &mut SuzuriSkkEngine) -> String {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let Phase::Converting {
             segments,
             explicit_okuri,
+            orig_reading,
+            orig_raw_ascii,
             left_context,
             ..
         } = phase
@@ -1558,7 +2227,8 @@ impl ImeSession {
         };
 
         let mut committed = String::new();
-        let mut running_left = left_context;
+        let mut running_left = left_context.clone();
+        let mut any_correction = false;
         for (i, seg) in segments.iter().enumerate() {
             if let Some(chosen) = seg.candidates.get(seg.selected) {
                 let surf = &chosen.candidate.surface;
@@ -1567,6 +2237,9 @@ impl ImeSession {
                 } else {
                     None
                 };
+                if seg.top_predicted.as_deref().is_some_and(|p| p != surf) {
+                    any_correction = true;
+                }
                 engine.commit(
                     &seg.reading,
                     ok,
@@ -1578,18 +2251,70 @@ impl ImeSession {
                 running_left.push_str(surf);
             }
         }
+        if !committed.is_empty() && !self.is_nested {
+            self.last_commit = Some(LastCommitInfo {
+                committed_surface: committed.clone(),
+                reading: orig_reading,
+                raw_ascii: orig_raw_ascii,
+                explicit_okuri,
+                was_correction: any_correction,
+            });
+        }
         self.append_rolling_left(&committed);
         committed
     }
 
     fn extract_composing_text(&mut self) -> String {
-        if let Phase::Composing { kana, romaji, .. } = &mut self.phase {
-            let mut s = kana.clone();
-            s.push_str(&romaji.flush_all());
-            s
+        if let Phase::Composing {
+            kana,
+            cursor_char,
+            romaji,
+            ..
+        } = &mut self.phase
+        {
+            let fl = romaji.flush_all();
+            if !fl.is_empty() {
+                insert_at_char(kana, *cursor_char, &fl);
+                *cursor_char += fl.chars().count();
+            }
+            kana.clone()
         } else {
             String::new()
         }
+    }
+
+    fn extract_and_clear_composing_for_raw_commit(&mut self) -> String {
+        let commit = if let Phase::Composing {
+            kana,
+            cursor_char,
+            romaji,
+            okuri_kana,
+            okuri_romaji,
+            abbrev,
+            ..
+        } = &mut self.phase
+        {
+            if *abbrev {
+                kana.clone()
+            } else {
+                let fl = romaji.flush_all();
+                if !fl.is_empty() {
+                    insert_at_char(kana, *cursor_char, &fl);
+                    *cursor_char += fl.chars().count();
+                }
+                let mut s = kana.clone();
+                if let Some(ok) = okuri_kana {
+                    s.push_str(ok);
+                    s.push_str(&okuri_romaji.flush_all());
+                }
+                self.apply_kana_mode(&s)
+            }
+        } else {
+            String::new()
+        };
+        self.phase = Phase::Idle;
+        self.sticky_armed = false;
+        commit
     }
 
     fn apply_kana_mode(&self, hira: &str) -> String {
@@ -1599,12 +2324,18 @@ impl ImeSession {
         }
     }
 
-    fn build_response(&self, handled: bool, commit: String) -> ImeResponse {
+    fn build_response(
+        &self,
+        handled: bool,
+        commit: String,
+        delete_surrounding_chars: usize,
+    ) -> ImeResponse {
         let mut preedit = Vec::new();
         let mut candidates = Vec::new();
         let mut cand_cursor = 0usize;
         let mut total_candidates = 0usize;
         let mut aux_up = self.flash_aux.clone();
+        let mut cursor_pos_override: Option<usize> = None;
 
         match &self.phase {
             Phase::Idle => {
@@ -1622,10 +2353,13 @@ impl ImeSession {
             }
             Phase::Composing {
                 kana,
+                cursor_char,
                 romaji,
                 okuri_kana,
                 okuri_romaji,
                 abbrev,
+                completion,
+                ..
             } => {
                 let mut text = String::new();
                 if self.config.style == InputStyle::SkkHybrid {
@@ -1634,17 +2368,30 @@ impl ImeSession {
                         text.push('/');
                     }
                 }
-                text.push_str(kana);
+                let prefix_byte_len = text.len();
+                let split_byte = char_to_byte_idx(kana, *cursor_char);
+                text.push_str(&kana[..split_byte]);
                 text.push_str(romaji.pending());
+                let cur_byte = prefix_byte_len + split_byte + romaji.pending().len();
+                text.push_str(&kana[split_byte..]);
+
                 if let Some(ok) = okuri_kana {
                     text.push('*');
                     text.push_str(ok);
                     text.push_str(okuri_romaji.pending());
+                    cursor_pos_override = Some(text.len());
+                } else {
+                    cursor_pos_override = Some(cur_byte);
                 }
+
                 preedit.push(PreeditSpan {
                     text,
                     style: PreeditStyle::Underline,
                 });
+
+                if let Some((comp_r, comp_s)) = completion {
+                    aux_up = format!("Tab補完: {comp_s} ({comp_r})");
+                }
             }
             Phase::Converting {
                 segments,
@@ -1671,7 +2418,7 @@ impl ImeSession {
                 }
 
                 if let Some(seg) = segments.get(*active_seg) {
-                    let page_size = self.config.page_size.clamp(1, 9);
+                    let page_size = self.effective_page_size();
                     total_candidates = seg.candidates.len();
                     let page = seg.selected / page_size;
                     let start = page * page_size;
@@ -1686,7 +2433,7 @@ impl ImeSession {
                         candidates.push(CandidateView {
                             surface: rc.candidate.surface.clone(),
                             annotation: ann,
-                            label: format!("{}", offset + 1),
+                            label: self.label_for_index(offset),
                         });
                     }
                     if total_candidates > page_size {
@@ -1703,24 +2450,32 @@ impl ImeSession {
             }
             Phase::Registering {
                 reading,
-                surface,
-                romaji,
+                committed,
+                nested,
             } => {
-                let mut text = String::new();
-                text.push_str(surface);
-                text.push_str(romaji.pending());
+                let sub = nested.build_response(true, String::new(), 0);
+                let sub_pre: String = sub.preedit.iter().map(|p| p.text.as_str()).collect();
                 preedit.push(PreeditSpan {
-                    text,
+                    text: format!("▼{reading}【{committed}{sub_pre}】"),
                     style: PreeditStyle::Highlight,
                 });
-                aux_up = format!("辞書登録「{reading}」→ 表記を入力して Enter（Esc で中止）");
+                candidates = sub.candidates;
+                cand_cursor = sub.cand_cursor;
+                total_candidates = sub.total_candidates;
+                aux_up = if sub.aux_up.is_empty() {
+                    format!("辞書登録「{reading}」→ 日本語変換可・Enter で登録（Esc で中止）")
+                } else {
+                    format!("辞書登録「{reading}」 {0}", sub.aux_up)
+                };
             }
         }
 
-        let cursor_pos = preedit.iter().map(|p| p.text.len()).sum();
+        let cursor_pos =
+            cursor_pos_override.unwrap_or_else(|| preedit.iter().map(|p| p.text.len()).sum());
         ImeResponse {
             handled,
             commit,
+            delete_surrounding_chars,
             preedit,
             cursor_pos,
             candidates,
@@ -1729,6 +2484,25 @@ impl ImeSession {
             mode_label: self.mode_label(),
             aux_up,
         }
+    }
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+fn insert_at_char(s: &mut String, char_idx: usize, text: &str) {
+    let b = char_to_byte_idx(s, char_idx);
+    s.insert_str(b, text);
+}
+
+fn remove_at_char(s: &mut String, char_idx: usize) {
+    let b = char_to_byte_idx(s, char_idx);
+    if b < s.len() {
+        s.remove(b);
     }
 }
 

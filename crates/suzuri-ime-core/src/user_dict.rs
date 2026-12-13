@@ -4,25 +4,62 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use suzuri_skk::SkkDict;
+use suzuri_skk::{SessionHistory, SkkDict};
 
-/// Resolve default user dictionary path (`$XDG_DATA_HOME/suzuri-ime/user_dict.utf8.skk`
-/// or `~/.local/share/suzuri-ime/user_dict.utf8.skk`).
-pub fn default_user_dict_path() -> PathBuf {
+/// Resolve default data directory (`$XDG_DATA_HOME/suzuri-ime` or `~/.local/share/suzuri-ime`).
+pub fn default_user_data_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
-            return PathBuf::from(xdg)
-                .join("suzuri-ime")
-                .join("user_dict.utf8.skk");
+            return PathBuf::from(xdg).join("suzuri-ime");
         }
     }
     if let Ok(home) = std::env::var("HOME") {
         if !home.is_empty() {
-            return PathBuf::from(home)
-                .join(".local/share/suzuri-ime/user_dict.utf8.skk");
+            return PathBuf::from(home).join(".local/share/suzuri-ime");
         }
     }
-    PathBuf::from("suzuri_user_dict.utf8.skk")
+    PathBuf::from(".")
+}
+
+/// Resolve default user dictionary path (`~/.local/share/suzuri-ime/user_dict.utf8.skk`).
+pub fn default_user_dict_path() -> PathBuf {
+    default_user_data_dir().join("user_dict.utf8.skk")
+}
+
+/// Resolve default history persistence path (`~/.local/share/suzuri-ime/history.tsv`).
+pub fn default_history_path() -> PathBuf {
+    default_user_data_dir().join("history.tsv")
+}
+
+/// Persistent storage for `SessionHistory` (MRU + contextual correction memory).
+#[derive(Debug, Clone)]
+pub struct HistoryStore {
+    path: PathBuf,
+}
+
+impl HistoryStore {
+    pub fn load(path: PathBuf, history: &mut SessionHistory) -> Self {
+        if let Ok(text) = fs::read_to_string(&path) {
+            history.load_tsv_str(&text);
+        }
+        Self { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn save(&self, history: &SessionHistory) -> io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let tmp = self.path.with_extension("tsv.tmp");
+        fs::write(&tmp, history.serialize_tsv())?;
+        fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +121,24 @@ impl UserDictStore {
         self.entries
             .insert(0, (reading.to_string(), surface.to_string(), ann));
         self.save()
+    }
+
+    pub fn remove_and_save(
+        &mut self,
+        dict: &mut SkkDict,
+        reading: &str,
+        surface: &str,
+    ) -> io::Result<bool> {
+        let removed_dict = dict.remove_user_word(reading, surface);
+        let before = self.entries.len();
+        self.entries
+            .retain(|(r, s, _)| !(r == reading && s == surface));
+        let removed_list = self.entries.len() < before;
+        if removed_dict || removed_list {
+            self.save()?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn save(&self) -> io::Result<()> {

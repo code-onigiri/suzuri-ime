@@ -5,8 +5,10 @@
 #include <fcitx-utils/utf8.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/inputpanel.h>
+#include <fcitx/statusarea.h>
 #include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
+#include <fcitx/userinterfacemanager.h>
 
 namespace suzuri {
 
@@ -38,7 +40,83 @@ SuzuriEngine::SuzuriEngine(fcitx::Instance *instance)
     : instance_(instance),
       factory_([](fcitx::InputContext &) { return new SuzuriState(); }) {
     instance_->inputContextManager().registerProperty("suzuriState", &factory_);
+    initMenuActions();
     reloadConfig();
+}
+
+void SuzuriEngine::initMenuActions() {
+    auto &uim = instance_->userInterfaceManager();
+    menu_ = std::make_unique<fcitx::Menu>();
+    menuAction_ = std::make_unique<fcitx::SimpleAction>();
+    menuAction_->setShortText("硯");
+    menuAction_->setLongText("Suzuri IME");
+    menuAction_->setIcon("fcitx-skk");
+    menuAction_->setMenu(menu_.get());
+    uim.registerAction("suzuri-menu", menuAction_.get());
+
+    auto addMenuItem = [&](const std::string &name, const std::string &label,
+                           std::function<void(fcitx::InputContext *)> cb) {
+        auto act = std::make_unique<fcitx::SimpleAction>();
+        act->setShortText(label);
+        act->setLongText(label);
+        act->connect<fcitx::SimpleAction::Activated>(std::move(cb));
+        uim.registerAction(name, act.get());
+        menu_->addAction(act.get());
+        subActions_.push_back(std::move(act));
+    };
+
+    addMenuItem("suzuri-style-skk", "スタイル: SKK派生ハイブリッド (Ctrl+Shift+M)",
+                [this](fcitx::InputContext *ic) {
+                    std::string lbl;
+                    if (client_.sendSetStyle(sessionId(ic), "skk_hybrid", lbl) && !lbl.empty()) {
+                        ic->propertyFor(&factory_)->modeLabel = lbl;
+                        menuAction_->setShortText(lbl);
+                        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+                    }
+                });
+    addMenuItem("suzuri-style-std", "スタイル: 通常IME (Ctrl+Shift+M)",
+                [this](fcitx::InputContext *ic) {
+                    std::string lbl;
+                    if (client_.sendSetStyle(sessionId(ic), "standard", lbl) && !lbl.empty()) {
+                        ic->propertyFor(&factory_)->modeLabel = lbl;
+                        menuAction_->setShortText(lbl);
+                        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+                    }
+                });
+    addMenuItem("suzuri-mode-hira", "モード: ひらがな (あ)", [this](fcitx::InputContext *ic) {
+        std::string lbl;
+        if (client_.sendSetMode(sessionId(ic), "hiragana", lbl) && !lbl.empty()) {
+            ic->propertyFor(&factory_)->modeLabel = lbl;
+            menuAction_->setShortText(lbl);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        }
+    });
+    addMenuItem("suzuri-mode-kata", "モード: カタカナ (ア)", [this](fcitx::InputContext *ic) {
+        std::string lbl;
+        if (client_.sendSetMode(sessionId(ic), "katakana", lbl) && !lbl.empty()) {
+            ic->propertyFor(&factory_)->modeLabel = lbl;
+            menuAction_->setShortText(lbl);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        }
+    });
+    addMenuItem("suzuri-mode-latin", "モード: 半角英数 (A)", [this](fcitx::InputContext *ic) {
+        std::string lbl;
+        if (client_.sendSetMode(sessionId(ic), "latin", lbl) && !lbl.empty()) {
+            ic->propertyFor(&factory_)->modeLabel = lbl;
+            menuAction_->setShortText(lbl);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        }
+    });
+    addMenuItem("suzuri-mode-fwlatin", "モード: 全角英数 (Ａ)", [this](fcitx::InputContext *ic) {
+        std::string lbl;
+        if (client_.sendSetMode(sessionId(ic), "fullwidth_latin", lbl) && !lbl.empty()) {
+            ic->propertyFor(&factory_)->modeLabel = lbl;
+            menuAction_->setShortText(lbl);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        }
+    });
+    addMenuItem("suzuri-reload", "ユーザー辞書・ローマ字設定を再読み込み",
+                [this](fcitx::InputContext *) { client_.sendReloadDict(); });
 }
 
 uint64_t SuzuriEngine::sessionId(fcitx::InputContext *ic) {
@@ -58,7 +136,6 @@ std::string SuzuriEngine::extractSurroundingLeft(fcitx::InputContext *ic) {
     if (text.empty() || cursor == 0) {
         return {};
     }
-    // `cursor` is in UTF-8 characters (code points) in Fcitx5 SurroundingText.
     const size_t totalChars = fcitx::utf8::lengthValidated(text);
     if (totalChars == fcitx::utf8::INVALID_LENGTH) {
         return {};
@@ -72,9 +149,30 @@ std::string SuzuriEngine::extractSurroundingLeft(fcitx::InputContext *ic) {
 
 void SuzuriEngine::pushConfigToServer() {
     client_.setAutoStart(*config_.autoStartServer, *config_.serverCommand);
-    const std::string style =
-        (*config_.inputStyle == SuzuriInputStyle::Standard) ? "standard" : "skk_hybrid";
-    client_.sendConfig(style, *config_.stickyShift, *config_.pageSize, *config_.showAnnotations);
+    ClientConfigPayload p;
+    p.style = (*config_.inputStyle == SuzuriInputStyle::Standard) ? "standard" : "skk_hybrid";
+    p.stickyShift = *config_.stickyShift;
+    p.pageSize = *config_.pageSize;
+    p.showAnnotations = *config_.showAnnotations;
+    p.selectKeys = (*config_.selectKeys == SuzuriSelectKeys::HomeRow) ? "home_row" : "digits";
+    switch (*config_.punctStyle) {
+    case SuzuriPunctStyle::WideCommaPeriod:
+        p.punctStyle = "wide_comma_period";
+        break;
+    case SuzuriPunctStyle::JpCommaWidePeriod:
+        p.punctStyle = "jp_comma_wide_period";
+        break;
+    case SuzuriPunctStyle::WideCommaJpPeriod:
+        p.punctStyle = "wide_comma_jp_period";
+        break;
+    default:
+        p.punctStyle = "jp";
+        break;
+    }
+    p.romajiPreset = (*config_.romajiPreset == SuzuriRomajiPreset::Azik) ? "azik" : "standard";
+    p.dynamicCompletion = *config_.enableDynamicCompletion;
+    p.bilingualShift = *config_.enableBilingualShift;
+    client_.sendConfig(p);
 }
 
 void SuzuriEngine::reloadConfig() {
@@ -94,6 +192,10 @@ void SuzuriEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContext
     std::string label;
     if (client_.sendFocusIn(sessionId(ic), extractSurroundingLeft(ic), label) && !label.empty()) {
         state->modeLabel = label;
+    }
+    if (menuAction_) {
+        menuAction_->setShortText(state->modeLabel);
+        ic->statusArea().addAction(fcitx::StatusGroup::InputMethod, menuAction_.get());
     }
     ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
 }
@@ -130,7 +232,6 @@ void SuzuriEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ke
     }
     const auto key = keyEvent.rawKey();
     const uint32_t sym = static_cast<uint32_t>(key.sym());
-    // Ignore pure modifier key presses
     if (key.isModifier()) {
         return;
     }
@@ -161,6 +262,13 @@ void SuzuriEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ke
 }
 
 void SuzuriEngine::applyResponse(fcitx::InputContext *ic, const ServerResponse &resp) {
+    // #4 Commit undo / re-conversion: delete previously committed characters if client supports it
+    if (resp.deleteSurroundingChars > 0 &&
+        ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
+        ic->deleteSurroundingText(-resp.deleteSurroundingChars,
+                                  static_cast<unsigned int>(resp.deleteSurroundingChars));
+    }
+
     if (!resp.commit.empty()) {
         ic->commitString(resp.commit);
     }
@@ -168,14 +276,15 @@ void SuzuriEngine::applyResponse(fcitx::InputContext *ic, const ServerResponse &
     auto &panel = ic->inputPanel();
     panel.reset();
 
-    // Update mode label if changed
     auto *state = ic->propertyFor(&factory_);
     if (!resp.modeLabel.empty() && state->modeLabel != resp.modeLabel) {
         state->modeLabel = resp.modeLabel;
+        if (menuAction_) {
+            menuAction_->setShortText(state->modeLabel);
+        }
         ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
     }
 
-    // Build preedit
     if (!resp.preedit.empty()) {
         fcitx::Text preedit;
         for (const auto &sp : resp.preedit) {
@@ -195,19 +304,21 @@ void SuzuriEngine::applyResponse(fcitx::InputContext *ic, const ServerResponse &
         }
     }
 
-    // Aux up text (pagination or registration prompt)
     if (!resp.auxUp.empty()) {
         panel.setAuxUp(fcitx::Text(resp.auxUp));
     }
 
-    // Candidate list
     if (!resp.candidates.empty()) {
         auto candList = std::make_unique<fcitx::CommonCandidateList>();
         candList->setPageSize(std::max(1, static_cast<int>(resp.candidates.size())));
         candList->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
+        std::vector<std::string> labels;
+        labels.reserve(resp.candidates.size());
         for (int i = 0; i < static_cast<int>(resp.candidates.size()); ++i) {
             candList->append<SuzuriCandidateWord>(this, i, resp.candidates[i]);
+            labels.push_back(resp.candidates[i].label + ". ");
         }
+        candList->setLabels(labels);
         if (resp.candCursor >= 0 && resp.candCursor < static_cast<int>(resp.candidates.size())) {
             candList->setGlobalCursorIndex(resp.candCursor);
         }

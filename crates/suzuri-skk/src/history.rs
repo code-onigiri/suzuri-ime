@@ -114,6 +114,96 @@ impl SessionHistory {
         self.corrections.pop().is_some()
     }
 
+    /// MRU および文脈付き訂正記憶を TSV 文字列へシリアライズする（永続化用）。
+    pub fn serialize_tsv(&self) -> String {
+        let mut out = String::from("# suzuri-history v1\n");
+        for (key, q) in &self.mru_by_key {
+            if q.is_empty() {
+                continue;
+            }
+            out.push_str("M\t");
+            out.push_str(&escape_field(key));
+            for surf in q {
+                out.push('\t');
+                out.push_str(&escape_field(surf));
+            }
+            out.push('\n');
+        }
+        for ev in &self.corrections {
+            out.push_str("C\t");
+            out.push_str(&escape_field(&ev.key));
+            out.push('\t');
+            out.push_str(&format!(
+                "{:016x},{:016x},{:016x},{:016x}",
+                ev.ctx_sig[0], ev.ctx_sig[1], ev.ctx_sig[2], ev.ctx_sig[3]
+            ));
+            out.push('\t');
+            out.push_str(&escape_field(&ev.chosen));
+            out.push('\t');
+            out.push_str(&escape_field(ev.rejected.as_deref().unwrap_or("")));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// TSV 文字列から MRU および文脈付き訂正記憶を復元する。
+    pub fn load_tsv_str(&mut self, text: &str) {
+        for line in text.lines() {
+            let s = line.trim_end_matches(&['\r', '\n'][..]);
+            if s.is_empty() || s.starts_with('#') {
+                continue;
+            }
+            let parts: Vec<&str> = s.split('\t').collect();
+            match parts.first().copied() {
+                Some("M") if parts.len() >= 3 => {
+                    let key = unescape_field(parts[1]);
+                    let q = self.mru_by_key.entry(key).or_default();
+                    q.clear();
+                    for &p in &parts[2..] {
+                        if q.len() >= self.max_mru_per_key {
+                            break;
+                        }
+                        let surf = unescape_field(p);
+                        if !surf.is_empty() {
+                            q.push_back(surf);
+                        }
+                    }
+                }
+                Some("C") if parts.len() >= 5 => {
+                    let key = unescape_field(parts[1]);
+                    let sig_parts: Vec<&str> = parts[2].split(',').collect();
+                    if sig_parts.len() != 4 {
+                        continue;
+                    }
+                    let mut ctx_sig = [0u64; 4];
+                    let mut ok = true;
+                    for i in 0..4 {
+                        match u64::from_str_radix(sig_parts[i], 16) {
+                            Ok(v) => ctx_sig[i] = v,
+                            Err(_) => ok = false,
+                        }
+                    }
+                    if !ok {
+                        continue;
+                    }
+                    let chosen = unescape_field(parts[3]);
+                    let rej = unescape_field(parts[4]);
+                    let rejected = if rej.is_empty() { None } else { Some(rej) };
+                    self.corrections.push(CorrectionEvent {
+                        key,
+                        ctx_sig,
+                        chosen,
+                        rejected,
+                    });
+                    if self.corrections.len() > self.max_corrections {
+                        self.corrections.remove(0);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// 候補に対する履歴シグナルを高速に算出する。
     pub fn query_signals(
         &self,
@@ -166,6 +256,40 @@ impl SessionHistory {
 
         sig
     }
+}
+
+fn escape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('t') => out.push('\t'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('\\') => out.push('\\'),
+                Some(o) => out.push(o),
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[inline]
