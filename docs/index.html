@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>suzuri-ime（硯 IME）</title>
-  <meta name="description" content="p99 ≤ 0.194ms の超低遅延 Pure-Rust ニューラル文脈かな漢字変換。SKK 派生ハイブリッド＆通常 IME 両対応の Fcitx5 日本語 IME。" />
+  <meta name="description" content="suzuri-ime は Linux の Fcitx5 向け日本語 IME です。SKK と通常の文節変換を切り替え、文脈に合わせて日本語と英語の候補を選べます。導入手順、応答時間の比較、学習・評価ツールを紹介します。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%2314161a'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='34' font-family='serif' fill='%23f2efe8'%3E%E7%A1%AF%3C/text%3E%3C/svg%3E" />
   <style>
     :root {
@@ -106,6 +106,7 @@
     nav {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: 18px;
       font-size: 13.5px;
     }
@@ -123,7 +124,7 @@
     }
     .theme-btn:hover { color: var(--text); border-color: var(--muted); }
 
-    main { padding: 48px 0 64px; }
+    main.wrap { padding-block: 48px 64px; }
 
     .intro { margin-bottom: 44px; }
     h1 {
@@ -179,7 +180,12 @@
       margin-top: 2px;
     }
 
-    section { margin-top: 44px; }
+    section { margin-top: 44px; scroll-margin-top: 18px; }
+    .summary { margin-bottom: 12px; }
+    .note + .summary { margin-top: 18px; }
+    .timings td:first-child { white-space: normal; }
+    .timings td:last-child { font-weight: 700; }
+    .spec-v a { color: inherit; }
     h2 {
       font-size: 18px;
       font-weight: 700;
@@ -321,6 +327,10 @@
 
     @media (max-width: 640px) {
       .specs { grid-template-columns: repeat(2, 1fr); }
+      nav { gap: 8px 14px; }
+      .btn { padding-inline: 10px; }
+      main.wrap { padding-block: 32px 44px; }
+      .timings :is(th, td) { padding-inline: 4px; }
     }
   </style>
 </head>
@@ -330,13 +340,14 @@
       <a class="brand" href="#">
         <span class="mark">硯</span>
         <span>suzuri-ime</span>
-        <span class="ver">v1.0.0</span>
+        <span class="ver">Fcitx5 · Linux</span>
       </a>
       <nav>
         <a href="#features">特徴</a>
-        <a href="#benchmarks">ベンチマーク</a>
+        <a href="#performance">応答速度</a>
+        <a href="#benchmarks">精度</a>
         <a href="#install">導入</a>
-        <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
+        <a href="#development">開発</a>
         <button id="themeBtn" class="theme-btn" type="button">テーマ</button>
       </nav>
     </div>
@@ -344,31 +355,31 @@
 
   <main class="wrap">
     <div class="intro">
-      <h1>SKK 派生ハイブリッド＆通常 IME 両対応の<br />超低遅延 Fcitx5 日本語 IME</h1>
+      <h1>SKK と文節変換に対応<br />Fcitx5 向け日本語 IME</h1>
       <p class="lead">
-        <strong>suzuri-ime（硯 IME）</strong>は、Pure-Rust（外部クレート依存ゼロ）で実装したニューラル文脈かな漢字変換エンジン <code>suzuri-skk</code> を常駐デーモンとして動作させる Linux（Wayland / X11）向け Fcitx5 アドオンです。
+        <strong>suzuri-ime（硯 IME）</strong>は Linux（Wayland / X11）で使える日本語入力ソフトです。直前の文脈を手がかりに、「写真を撮る」と「責任を取る」を書き分けます。英単語も日本語と同じ操作で変換できます。
       </p>
       <div class="actions">
         <a class="btn primary" href="#install">導入方法</a>
         <a class="btn" href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Release v1.0.0</a>
+        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">リリース v1.0.0</a>
       </div>
       <div class="specs">
         <div>
-          <div class="spec-k">p99 推論遅延</div>
-          <div class="spec-v">0.194 ms</div>
+          <div class="spec-k">かな直接入力 · p50</div>
+          <div class="spec-v"><a href="#performance">48.7 μs</a></div>
         </div>
         <div>
-          <div class="spec-k">AJIMEE-SKK Test</div>
+          <div class="spec-k">AJIMEE-SKK Test · Top-1</div>
           <div class="spec-v">90.24%</div>
         </div>
         <div>
-          <div class="spec-k">収録辞書</div>
-          <div class="spec-v">181.7万＋5万英</div>
+          <div class="spec-k">日本語辞書</div>
+          <div class="spec-v">181.7 万語</div>
         </div>
         <div>
-          <div class="spec-k">外部 Rust 依存</div>
-          <div class="spec-v">0 crates</div>
+          <div class="spec-k">英語辞書</div>
+          <div class="spec-v">50,295 語</div>
         </div>
       </div>
     </div>
@@ -376,11 +387,10 @@
     <section id="features">
       <h2>特徴</h2>
       <ul class="clean">
-        <li><strong>2 つの入力モードを実行時切替（<code>Ctrl+Shift+M</code>）</strong>: 送りなし一括変換＋明示送り併用の <strong>SKK 派生ハイブリッド</strong> と、自動複数文節分割・後続文節リアルタイム再リランク対応の <strong>通常 IME モード</strong> を切り替えて使えます。</li>
-        <li><strong>日英シームレス変換（v10 統一 NN）</strong>: <code>▽</code> 変換中に日本語候補と 50,295 語英語辞書＋535 技術表記を同一モデルで評価。SymSpell 1-Edit タイポ補正（&lt;10 μs）と英語 Tab 前方一致補完にも対応します。</li>
-        <li><strong>普通の SKK と同等の応答速度</strong>: 推論 p99 <code>0.194 ms</code>、Unix ソケット IPC 往復込みで p50 <code>49.8 μs</code> / p99 <code>0.351 ms</code>。起動時間は約 <code>302 ms</code> です。</li>
-        <li><strong>詳細なカスタマイズと Qt6 設定 GUI（<code>suzuri-settings</code>）</strong>: Shift 単押しによる <code>suzuri ⇔ keyboard-jp</code> 双方向切替、全 27 アクションの <code>keymap.tsv</code> カスタム、自由候補選択キー、ユーザー辞書・カスタムローマ字編集を即時反映できます。</li>
-        <li><strong>オンライン学習・確定 Undo・再帰辞書登録</strong>: MRU と文脈付き訂正記憶を永続化（OFF 可）。<code>Ctrl+Backspace</code> で確定直後を取り消して誤学習も巻き戻せます。</li>
+        <li><strong>入力モードを切り替える</strong>　<code>Ctrl+Shift+M</code> で、変換区間を自分で指定する SKK ハイブリッドと、文節を自動で区切る通常 IME を切り替えます。SKK でも送り仮名を含めて一括変換できます。</li>
+        <li><strong>日本語と英語をまとめて変換する</strong>　<code>▽</code> で始めた入力では、同じモデルが日英の候補を並べます。英単語の打ち間違いの補正や、Tab キーでの補完にも対応します。</li>
+        <li><strong>変換結果を学習する</strong>　最近選んだ候補と訂正時の文脈を記憶します。<code>Ctrl+Backspace</code> で直前の確定と訂正の学習を取り消せます。学習をオフにすることもできます。</li>
+        <li><strong>キーや辞書を設定する</strong>　Qt6 の設定画面 <code>suzuri-settings</code> から、Shift 単押しでの切り替え、27 種類の操作のキー割り当て、ユーザー辞書、ローマ字入力規則を変更できます。</li>
       </ul>
     </section>
 
@@ -432,8 +442,32 @@
       </div>
     </section>
 
+    <section id="performance">
+      <h2>入力と変換の応答時間</h2>
+      <p class="summary">
+        <a href="https://github.com/code-onigiri/suzuri-ime/commit/f96d1dcf9154d2f5512a884e9c70878ab4e1f741">最新版（main）</a>では、学習内容が変わったときだけ履歴を保存します。ひらがなを直接入力するたびに履歴を書き直す処理をなくし、文節を区切るときの辞書検索も減らしました。
+      </p>
+      <div class="table-wrap">
+        <table class="timings">
+          <thead>
+            <tr><th scope="col">操作</th><th scope="col" class="num">変更前</th><th scope="col" class="num">変更後</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>ひらがなの直接入力</td><td class="num">798.8 μs</td><td class="num">48.7 μs</td></tr>
+            <tr><td>「写真を撮る」の文節変換</td><td class="num">717.9 μs</td><td class="num">529.9 μs</td></tr>
+            <tr><td>同じ変換結果の再確定</td><td class="num">934.6 μs</td><td class="num">70.8 μs</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">履歴 1,000 件・訂正記録 256 件を読み込んだ状態で、同じ辞書とモデルを使って比較。表はデーモンにキーを送ってから応答を受け取るまでの中央値（p50）です。画面描画の時間は含みません。</p>
+      <p class="summary">
+        変換エンジンは、頻度や文脈で候補を絞ってから、上位の候補だけを対象に意味の近さを計算します。履歴学習を有効にして AJIMEE-SKK Dev の先頭 320 問で比較したところ、推論時間の p99 は <strong>196.1 μs から 160.2 μs</strong> に短縮しました。正解率は変更前後とも Top-1 が 90.94%、Top-3 が 99.06% でした。
+      </p>
+    </section>
+
     <section id="benchmarks">
-      <h2>ベンチマーク（v1.0.0）</h2>
+      <h2>変換精度と推論時間（v1.0.0）</h2>
+      <p class="summary">リリース時の測定結果です。Top-1 は第 1 候補が正解だった割合、Top-3 は上位 3 件に正解が含まれた割合です。推論時間にはデーモンとの通信を含みません。</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -512,6 +546,7 @@
 
     <section id="install">
       <h2>導入方法</h2>
+      <p class="summary">以下の手順では、最新版のソースと v1.0.0 の辞書・モデルを使います。IME を使うだけなら、学習・評価用の <code>suzuri-skk</code> リポジトリを別途取得する必要はありません。</p>
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="nixos" type="button">NixOS Flake</button>
         <button class="tab" data-tab="linux" type="button">非 NixOS Linux</button>
@@ -566,13 +601,23 @@ cmake --build suzuri-settings/build -j &amp;&amp; sudo cmake --install suzuri-se
         </div>
       </div>
     </section>
+
+    <section id="development">
+      <h2>開発・学習・評価</h2>
+      <p class="summary">IME とベンチマークは同じ Rust 製の変換エンジンを使います。エンジン本体は <a href="https://github.com/code-onigiri/suzuri-ime/tree/main/crates/suzuri-skk">suzuri-ime/crates/suzuri-skk</a> にあり、外部クレートには依存しません。</p>
+      <ul class="clean">
+        <li><strong><a href="https://github.com/code-onigiri/suzuri-skk">suzuri-skk</a></strong>　モデルの学習、辞書の構築、速度・精度の測定に使うツールです。<code>suzuri-ime</code> と同じ親ディレクトリにクローンすると、IME 側のエンジンを直接参照します。</li>
+        <li><strong><a href="https://github.com/code-onigiri/AJIMEE-SKK">AJIMEE-SKK</a></strong>　文脈に合う変換候補を選べるかを評価する、日本語のベンチマークデータです。</li>
+      </ul>
+    </section>
   </main>
 
   <footer>
     <div class="wrap foot">
-      <span>suzuri-ime v1.0.0 · MIT License</span>
+      <span>suzuri-ime · MIT License</span>
       <div class="foot-links">
-        <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">suzuri-ime</a>
+        <a href="https://github.com/code-onigiri/suzuri-skk" target="_blank" rel="noopener">suzuri-skk</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/code-onigiri/AJIMEE-SKK" target="_blank" rel="noopener">AJIMEE-SKK</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
