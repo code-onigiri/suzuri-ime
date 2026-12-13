@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  rust-workspace:
+    name: Rust Core & Daemon (Zero Dependencies)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests (release)
+        run: cargo test --release --workspace
+      - name: Build suzuri-server & suzuri_sim (release)
+        run: cargo build --release --bin suzuri-server --bin suzuri_sim
+
+  fcitx5-addon:
+    name: Fcitx5 C++20 Addon
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Fcitx5 dev headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ pkg-config libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev
+      - name: Configure & Build fcitx5-suzuri
+        run: |
+          cmake -S fcitx5-suzuri -B fcitx5-suzuri/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build fcitx5-suzuri/build -j"$(nproc)"
+
+  qt6-settings:
+    name: Qt6 Settings GUI (suzuri-settings)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Qt6 dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ pkg-config qt6-base-dev
+      - name: Configure & Build suzuri-settings
+        run: |
+          cmake -S suzuri-settings -B suzuri-settings/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build suzuri-settings/build -j"$(nproc)"

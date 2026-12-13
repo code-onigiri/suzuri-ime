@@ -2,18 +2,19 @@
 
 > **超低遅延ニューラル文脈かな漢字変換エンジン `suzuri-skk` を搭載した、SKK 派生ハイブリッド／通常 IME 両対応の Fcitx5 日本語インプットメソッド**
 
+[![CI](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml/badge.svg)](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen.svg)](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust: Zero Dependencies](https://img.shields.io/badge/Rust-zero%20external%20crates-orange.svg)](#アーキテクチャ)
-[![Fcitx5](https://img.shields.io/badge/Fcitx5-5.1%2B-brightgreen.svg)](#インストール導入方法)
 [![NixOS Flake](https://img.shields.io/badge/NixOS-Flake%20%26%20Module-5277C3.svg)](#方法-1-nixos-flakenixosmodulessuzuri推奨)
 
 **suzuri-ime** は、SKK の「変換区間を明示するストレスフリーさ」と、通常 IME の「送り仮名を考えずに左文脈から一発変換できる快適さ」、さらに **Meltype 風の日英シームレス変換** を 1 つに統合した Linux (Wayland / X11) 向け Fcitx5 IME です。
 
 | 項目 | 仕様・実測値 |
 | --- | --- |
-| **推論レイテンシ** | p99 **≤ 0.18 ms**（日英衝突 p99 **0.083 ms**・AVX2/FMA INT8/FP32） |
+| **推論レイテンシ** | p99 **≤ 0.194 ms**（公式テスト p50 **39.1 μs**・日英衝突 p99 **0.083 ms**） |
 | **IPC 往復遅延 (RTT)** | p50 **~50 μs** / p99 **< 0.4 ms**（Unix ドメインソケット） |
-| **変換精度（Top-1）** | AJIMEE-SKK Dev **88.50%** / 現代固有名詞 **96.67%** / ボカロ・難読 **97.00%** / **日英衝突 92.94%（Top-3 97.06%）** |
+| **変換精度（Top-1）** | **AJIMEE-SKK Test 90.24%（Top-3 98.80%）** / 現代固有名詞 **96.67%** / サブカル・難読 **97.00%** / **日英衝突 92.94%** |
 | **収録辞書規模** | 日本語 **1,817,227 語** (`.szdk`) ＋ **英語 50,295 語＋535 技術表記** (`english_v1.tsv`) ＋ **587.8 万共起** (`colloc_v4.szcl`) |
 | **デーモン起動時間** | 約 **300–350 ms**（常駐 1 回のみ、外部 Rust クレート依存ゼロ） |
 | **設定 GUI** | ネイティブ **Qt6 アプリ (`suzuri-settings`)**（7 タブ・キーキャプチャ・ライブ反映） |
@@ -31,6 +32,7 @@
 - [設定・データファイル一覧](#設定データファイル一覧)
 - [開発・テスト・CLI オプション](#開発テストcli-オプション)
 - [同梱データ（`suzuri-data`）](#同梱データsuzuri-data)
+- [ベンチマーク結果（v1.0.0 公式計測）](#ベンチマーク結果v100-公式計測)
 - [関連プロジェクト・ライセンス](#関連プロジェクトライセンス)
 
 ---
@@ -93,7 +95,7 @@
 
 ### 方法 1: NixOS Flake（`nixosModules.suzuri`・推奨）
 
-辞書・ニューラルモデル一式（`suzuri-data`、約 177 MB）は GitHub Releases (`v0.2.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
+辞書・ニューラルモデル一式（`suzuri-data`、約 177 MB）は GitHub Releases (`v1.0.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
 
 1. `flake.nix` の `inputs` に追加:
 
@@ -174,7 +176,7 @@ fcitx5-configtool   # 「Suzuri」を追加して利用開始
 ```bash
 # 1. 辞書・モデルデータ（約 177 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
-curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v0.2.0/suzuri-data-v0.2.0.tar.zst \
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.0.0/suzuri-data-v1.0.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
 # 2. Pure-Rust デーモン＆シミュレータをビルド（外部クレート依存なし）
@@ -383,7 +385,7 @@ suzuri-server
 
 ## 同梱データ（`suzuri-data`）
 
-GitHub Releases ([v0.2.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v0.2.0)) で配布している `suzuri-data-v0.2.0.tar.zst`（約 177 MiB）には以下が同梱されています。
+GitHub Releases ([v1.0.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0)) で配布している `suzuri-data-v1.0.0.tar.zst`（約 177 MiB）には以下が同梱されています（データ出典・ライセンス一覧は [NOTICE](NOTICE) を参照）。
 
 | ファイル | 内容 |
 | --- | --- |
@@ -393,10 +395,28 @@ GitHub Releases ([v0.2.0](https://github.com/code-onigiri/suzuri-ime/releases/ta
 | `skk_reranker_v10.szsk` | **`SZSK0009` 日英統一ニューラル文脈リランカー重み**（52 次元 Fusion） |
 | `ngram_v7.szng` | N-gram 頻度統計テーブル |
 | `sem_ruri_v1.szsm` | Ruri-v3 64 次元 INT8 量子化意味ベクトルテーブル |
+| `NOTICE` | 同梱データセット・辞書・学習元モデルの帰属・ライセンス表記 |
+
+---
+
+## ベンチマーク結果（v1.0.0 公式計測）
+
+CPU 1 スレッド（AVX2+FMA）・`skk_reranker_v10.szsk` + `merged_v8_modern.szdk` + `colloc_v4.szcl` + `sem_ruri_v1.szsm` + `english_v1.tsv` での計測値です。
+
+| ベンチマーク | 問数 | 辞書 Oracle | **Top-1** | **Top-3** | p50 | **p99** |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **AJIMEE-SKK Test（公式最終テスト）** | 748 | 99.73% | **90.24%** | **98.80%** | 39.1 μs | **0.194 ms** |
+| **AJIMEE-SKK Dev** | 1,652 | 99.27% | **88.50%** | **98.06%** | 29.7 μs | **0.114 ms** |
+| **AJIMEE-SKK Legacy v1** | 1,172 | 99.40% | **88.57%** | **97.87%** | 29.2 μs | **0.129 ms** |
+| **Modern Proper v1（最新語・固有名詞）** | 60 | 100.00% | **96.67%** | **100.00%** | 17.2 μs | **0.030 ms** |
+| **Broad Subculture v1（ボカロ・難読等）** | 100 | 99.00% | **97.00%** | **99.00%** | 19.0 μs | **0.180 ms** |
+| **Bilingual Collision v1（日英衝突＋タイポ）** | 170 | — | **92.94%** | **97.06%** | 25.3 μs | **0.083 ms** |
 
 ---
 
 ## 関連プロジェクト・ライセンス
 
 - **ベンチマークデータセット**: [AJIMEE-SKK](https://github.com/code-onigiri/AJIMEE-SKK)（SKK / 現代語 / 難読語文脈変換ベンチマーク、3,572 問）
-- **ライセンス**: [MIT License](LICENSE)
+- **変更履歴**: [CHANGELOG.md](CHANGELOG.md)
+- **ソースコードライセンス**: [MIT License](LICENSE)
+- **同梱データ・モデル帰属表記**: [NOTICE](NOTICE)

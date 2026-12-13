@@ -1,0 +1,58 @@
+NOTICE — Third-Party Licenses & Data Attributions for suzuri-ime
+=================================================================
+
+1. Source Code License
+----------------------
+All source code in this repository (`crates/suzuri-skk`, `crates/suzuri-ime-core`,
+`crates/suzuri-server`, `fcitx5-suzuri`, `suzuri-settings`, `nix/`, `scripts/`)
+is licensed under the MIT License. See `LICENSE` for full text.
+
+The Rust workspace has ZERO third-party crate dependencies (uses only Rust `std`).
+
+
+2. Prebuilt Runtime Data Bundle (`suzuri-data`)
+-----------------------------------------------
+The prebuilt runtime data archive (`suzuri-data-v1.0.0.tar.zst`) distributed via
+GitHub Releases is compiled from and/or trained using the following open-source
+dictionaries, corpora, and pretrained models. Users redistributing the data
+bundle must comply with the respective upstream licenses below:
+
+- **SKK Dictionaries (`SKK-JISYO.L`, etc.)** — incorporated into `merged_v8_modern.szdk`
+  - Source: SKK Development Team (https://github.com/skk-dev/dict)
+  - License: GNU General Public License v2.0 or later (GPL-2.0-or-later)
+
+- **Japanese Wikipedia (`jawiki` dumps)** — proper-noun readings, subculture
+  readings, and statistical co-occurrence / N-gram tables (`merged_v8_modern.szdk`,
+  `colloc_v4.szcl`, `ngram_v7.szng`)
+  - Source: Wikimedia Foundation (https://dumps.wikimedia.org/jawiki/)
+  - License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+
+- **Wikidata** — structured entity readings & domain co-occurrences
+  - Source: Wikimedia Foundation (https://www.wikidata.org/)
+  - License: Creative Commons Zero v1.0 Universal (CC0 1.0)
+
+- **wordfreq** — English word frequency statistics used to build `english_v1.tsv`
+  - Source: Robyn Speer / Luminoso (https://github.com/rspeer/wordfreq)
+  - License: Code under Apache-2.0; frequency data under Creative Commons
+    Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+
+- **Ruri-v3 (`cl-nagoya/ruri-v3-310m`)** — used to generate quantized 64-dim
+  semantic embeddings (`sem_ruri_v1.szsm`)
+  - Source: Nagoya University Computational Linguistics Lab
+    (https://huggingface.co/cl-nagoya/ruri-v3-310m)
+  - License: Apache License 2.0
+
+- **Sarashina2.2-3B (`sbintuitions/sarashina2.2-3b`)** — used as an offline
+  distillation teacher during training of `skk_reranker_v10.szsk`
+  - Source: SB Intuitions (https://huggingface.co/sbintuitions/sarashina2.2-3b)
+  - License: MIT License
+
+- **AJIMEE-SKK Benchmark** — evaluation dataset (never used in training)
+  - Source: https://github.com/code-onigiri/AJIMEE-SKK
+  - License: CC BY-SA 3.0 / CC0 (see upstream repository)
+
+
+3. Runtime Libraries (Dynamically Linked)
+-----------------------------------------
+- **Fcitx5** (`fcitx5-suzuri`): LGPL-2.1-or-later
+- **Qt6** (`suzuri-settings`): LGPL-3.0-only / GPL-3.0-only

@@ -1,6 +1,6 @@
 [package]
 name = "suzuri-ime-core"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "OS-agnostic Pure-Rust IME state machine for suzuri-ime (SKK-hybrid + Standard mode)"
 
