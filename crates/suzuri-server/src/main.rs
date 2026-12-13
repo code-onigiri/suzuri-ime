@@ -86,6 +86,15 @@ impl ServerState {
         sess.sync_romaji_rules();
     }
 
+    fn save_history_if_changed(&mut self, previous_revision: u64) {
+        if self.engine.history.persistent_dirty()
+            && self.engine.history.persistent_revision() != previous_revision
+            && let Err(e) = self.history_store.save(&mut self.engine.history)
+        {
+            eprintln!("[suzuri-server] Failed to save history: {e}");
+        }
+    }
+
     fn handle_request(&mut self, req: Request) -> String {
         let t0 = Instant::now();
         match req {
@@ -101,13 +110,10 @@ impl ServerState {
                     let s = self.new_session();
                     self.sessions.insert(sid, s);
                 }
+                let previous_revision = self.engine.history.persistent_revision();
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 let resp = sess.handle_key(&mut self.engine, Some(&mut self.user_dict), &event);
-                if sess.config.enable_history_learning
-                    && (!resp.commit.is_empty() || resp.delete_surrounding_chars > 0)
-                {
-                    let _ = self.history_store.save(&self.engine.history);
-                }
+                self.save_history_if_changed(previous_revision);
                 encode_response(&resp, t0.elapsed().as_micros() as u64)
             }
             Request::Select { sid, index } => {
@@ -115,11 +121,10 @@ impl ServerState {
                     let s = self.new_session();
                     self.sessions.insert(sid, s);
                 }
+                let previous_revision = self.engine.history.persistent_revision();
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 let resp = sess.select_candidate_on_page(&mut self.engine, index);
-                if sess.config.enable_history_learning && !resp.commit.is_empty() {
-                    let _ = self.history_store.save(&self.engine.history);
-                }
+                self.save_history_if_changed(previous_revision);
                 encode_response(&resp, t0.elapsed().as_micros() as u64)
             }
             Request::FocusIn { sid, surrounding } => {
@@ -288,10 +293,9 @@ fn handle_client(stream: UnixStream, state: Arc<Mutex<ServerState>>) {
                     }
                     Err(e) => encode_error(&e),
                 };
-                if writer.write_all(reply.as_bytes()).is_err()
-                    || writer.write_all(b"\n").is_err()
-                    || writer.flush().is_err()
-                {
+                let mut reply = reply;
+                reply.push('\n');
+                if writer.write_all(reply.as_bytes()).is_err() || writer.flush().is_err() {
                     break;
                 }
             }

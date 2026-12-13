@@ -39,6 +39,8 @@ pub struct SessionHistory {
     max_mru_per_key: usize,
     max_doc_surfaces: usize,
     max_corrections: usize,
+    persistent_dirty: bool,
+    persistent_revision: u64,
 }
 
 impl Default for SessionHistory {
@@ -56,6 +58,8 @@ impl SessionHistory {
             max_mru_per_key: 16,
             max_doc_surfaces: 256,
             max_corrections: 256,
+            persistent_dirty: false,
+            persistent_revision: 0,
         }
     }
 
@@ -78,6 +82,7 @@ impl SessionHistory {
         }
         // 1. MRU 更新
         let q = self.mru_by_key.entry(key.to_string()).or_default();
+        let already_mru = q.front().is_some_and(|surface| surface == chosen);
         if let Some(pos) = q.iter().position(|s| s == chosen) {
             q.remove(pos);
         }
@@ -96,7 +101,8 @@ impl SessionHistory {
         let rejected = top_predicted
             .filter(|&pred| pred != chosen)
             .map(String::from);
-        if rejected.is_some() {
+        let has_rejection = rejected.is_some();
+        if has_rejection {
             self.corrections.push(CorrectionEvent {
                 key: key.to_string(),
                 ctx_sig: context_signature(left_context),
@@ -107,40 +113,64 @@ impl SessionHistory {
                 self.corrections.remove(0);
             }
         }
+        if !already_mru || has_rejection {
+            self.persistent_dirty = true;
+            self.persistent_revision = self.persistent_revision.wrapping_add(1);
+        }
     }
 
     /// 直前の訂正イベントを取り消す（誤確定の巻き戻し用）。
     pub fn undo_last_correction(&mut self) -> bool {
-        self.corrections.pop().is_some()
+        let changed = self.corrections.pop().is_some();
+        if changed {
+            self.persistent_dirty = true;
+            self.persistent_revision = self.persistent_revision.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub fn persistent_dirty(&self) -> bool {
+        self.persistent_dirty
+    }
+
+    pub fn persistent_revision(&self) -> u64 {
+        self.persistent_revision
+    }
+
+    pub fn mark_persisted(&mut self) {
+        self.persistent_dirty = false;
     }
 
     /// MRU および文脈付き訂正記憶を TSV 文字列へシリアライズする（永続化用）。
     pub fn serialize_tsv(&self) -> String {
+        use std::fmt::Write;
+
         let mut out = String::from("# suzuri-history v1\n");
         for (key, q) in &self.mru_by_key {
             if q.is_empty() {
                 continue;
             }
             out.push_str("M\t");
-            out.push_str(&escape_field(key));
+            push_escaped(&mut out, key);
             for surf in q {
                 out.push('\t');
-                out.push_str(&escape_field(surf));
+                push_escaped(&mut out, surf);
             }
             out.push('\n');
         }
         for ev in &self.corrections {
             out.push_str("C\t");
-            out.push_str(&escape_field(&ev.key));
+            push_escaped(&mut out, &ev.key);
             out.push('\t');
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "{:016x},{:016x},{:016x},{:016x}",
                 ev.ctx_sig[0], ev.ctx_sig[1], ev.ctx_sig[2], ev.ctx_sig[3]
-            ));
+            );
             out.push('\t');
-            out.push_str(&escape_field(&ev.chosen));
+            push_escaped(&mut out, &ev.chosen);
             out.push('\t');
-            out.push_str(&escape_field(ev.rejected.as_deref().unwrap_or("")));
+            push_escaped(&mut out, ev.rejected.as_deref().unwrap_or(""));
             out.push('\n');
         }
         out
@@ -212,39 +242,47 @@ impl SessionHistory {
         global_context: &[&str],
         surface: &str,
     ) -> HistorySignals {
-        let mut sig = HistorySignals::default();
+        self.prepare_query(key, left_context, global_context)(surface)
+    }
 
-        // 1. MRU
-        if let Some(q) = self.mru_by_key.get(key)
-            && let Some(pos) = q.iter().position(|s| s == surface)
-        {
-            sig.is_immediate_mru = pos == 0;
-            sig.mru_score = 1.0 / (1.0 + 0.7 * pos as f32);
-        }
-
-        // 2. 文書内再出（2文字以上の語のみ対象にして単漢字ノイズを抑止）
-        if surface.chars().count() >= 2 {
-            if let Some(pos) = self.doc_surfaces.iter().position(|s| s == surface) {
-                sig.doc_repeat_score = 1.0 / (1.0 + 0.05 * pos as f32);
-            } else if left_context.contains(surface)
-                || global_context.iter().any(|g| g.contains(surface))
-            {
-                sig.doc_repeat_score = 0.85;
+    /// 同じ読み・文脈を共有する候補について、訂正ログの照合を一度だけ行う。
+    pub fn prepare_query<'a>(
+        &'a self,
+        key: &str,
+        left_context: &'a str,
+        global_context: &'a [&'a str],
+    ) -> impl Fn(&str) -> HistorySignals + use<'a> {
+        let mru = self.mru_by_key.get(key);
+        let mut corrections = Vec::new();
+        let mut signature = None;
+        for ev in self.corrections.iter().rev().filter(|ev| ev.key == key) {
+            let cur = signature.get_or_insert_with(|| context_signature(left_context));
+            let sim = signature_similarity(cur, &ev.ctx_sig);
+            if sim > 0.0 {
+                corrections.push((ev, sim));
             }
         }
 
-        // 3. 文脈付き訂正記憶
-        if !self.corrections.is_empty() {
-            let cur_sig = context_signature(left_context);
+        move |surface| {
+            let mut sig = HistorySignals::default();
+            if let Some(pos) = mru.and_then(|q| q.iter().position(|s| s == surface)) {
+                sig.is_immediate_mru = pos == 0;
+                sig.mru_score = 1.0 / (1.0 + 0.7 * pos as f32);
+            }
+
+            // 文書内再出は単漢字ノイズを除く。
+            if surface.chars().nth(1).is_some() {
+                if let Some(pos) = self.doc_surfaces.iter().position(|s| s == surface) {
+                    sig.doc_repeat_score = 1.0 / (1.0 + 0.05 * pos as f32);
+                } else if left_context.contains(surface)
+                    || global_context.iter().any(|g| g.contains(surface))
+                {
+                    sig.doc_repeat_score = 0.85;
+                }
+            }
+
             let mut delta = 0.0f32;
-            for ev in self.corrections.iter().rev() {
-                if ev.key != key {
-                    continue;
-                }
-                let sim = signature_similarity(&cur_sig, &ev.ctx_sig);
-                if sim <= 0.0 {
-                    continue;
-                }
+            for &(ev, sim) in &corrections {
                 if ev.chosen == surface {
                     delta += sim;
                 } else if ev.rejected.as_deref() == Some(surface) {
@@ -252,14 +290,12 @@ impl SessionHistory {
                 }
             }
             sig.correction_delta = delta.clamp(-1.0, 1.0);
+            sig
         }
-
-        sig
     }
 }
 
-fn escape_field(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+fn push_escaped(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
@@ -269,7 +305,6 @@ fn escape_field(s: &str) -> String {
             other => out.push(other),
         }
     }
-    out
 }
 
 fn unescape_field(s: &str) -> String {

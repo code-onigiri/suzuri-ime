@@ -1167,29 +1167,22 @@ impl SkkDict {
         }
 
         // 頻度テーブルなし: 従来のインターリーブ（送りなし・送りあり・語幹補完）
-        let mut ni = 0usize;
-        let mut oi = 0usize;
-        let mut si = 0usize;
-        while pool.len() < max_candidates
-            && (ni < nasi_cands.len() || oi < okuri_cands.len() || si < stem_cands.len())
-        {
-            if ni < nasi_cands.len() {
-                pool.push(nasi_cands[ni].clone());
+        let mut nasi = nasi_cands.into_iter();
+        let mut okuri = okuri_cands.into_iter();
+        let mut stems = stem_cands.into_iter();
+        let mut ni = 0;
+        while pool.len() < max_candidates && (nasi.len() + okuri.len() + stems.len() > 0) {
+            if let Some(c) = nasi.next() {
+                pool.push(c);
                 ni += 1;
-                if pool.len() >= max_candidates {
-                    break;
-                }
             }
-            if oi < okuri_cands.len() {
-                pool.push(okuri_cands[oi].clone());
-                oi += 1;
-                if pool.len() >= max_candidates {
-                    break;
-                }
+            if pool.len() < max_candidates && let Some(c) = okuri.next() {
+                pool.push(c);
             }
-            if si < stem_cands.len() && (ni >= nasi_cands.len() || ni % 2 == 0) {
-                pool.push(stem_cands[si].clone());
-                si += 1;
+            if pool.len() < max_candidates && (nasi.len() == 0 || ni % 2 == 0)
+                && let Some(c) = stems.next()
+            {
+                pool.push(c);
             }
         }
 
@@ -1293,14 +1286,36 @@ impl FastStrSet {
     }
 }
 
+/// Apply a destination -> source permutation in place, following each cycle once.
+pub(crate) fn apply_order(order: &mut [usize], mut swap: impl FnMut(usize, usize)) {
+    for start in 0..order.len() {
+        let mut i = start;
+        loop {
+            let next = std::mem::replace(&mut order[i], i);
+            if next == start {
+                break;
+            }
+            swap(i, next);
+            i = next;
+        }
+    }
+}
+
 fn finalize_pool(mut pool: Vec<Candidate>, has_freq: bool, max_candidates: usize) -> Vec<Candidate> {
     if has_freq {
-        pool.sort_by(|a, b| {
-            let sa = pre_rank_score(a);
-            let sb = pre_rank_score(b);
-            sb.partial_cmp(&sa)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        let compare = |a: &Candidate, b: &Candidate| {
+            pre_rank_score(b).partial_cmp(&pre_rank_score(a)).unwrap_or(std::cmp::Ordering::Equal)
+        };
+        if pool.len() > max_candidates {
+            // Original position breaks ties even across the cutoff, just like stable sort.
+            let mut order: Vec<_> = (0..pool.len()).collect();
+            let cmp = |&a: &usize, &b: &usize| compare(&pool[a], &pool[b]).then(a.cmp(&b));
+            order.select_nth_unstable_by(max_candidates, cmp);
+            order[..max_candidates].sort_unstable_by(cmp);
+            apply_order(&mut order, |a, b| pool.swap(a, b));
+        } else {
+            pool.sort_by(compare);
+        }
     }
     pool.truncate(max_candidates);
     pool
@@ -1781,6 +1796,18 @@ fn valid_okuri_heads(stem: &str, okuri: &str) -> Vec<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frequency_cutoff_preserves_dictionary_order_on_ties() {
+        let dict = SkkDict::from_str_skk("こう /甲/乙/丙/丁/戊/己/庚/辛/壬/癸/\n");
+        let mut pool = dict.generate_candidates("こう", None, false, 10);
+        for c in &mut pool {
+            c.dict_prior = 0.5;
+            c.freq_prior = if c.surface == "辛" { 1.0 } else { 0.0 };
+        }
+        let top = finalize_pool(pool, true, 4);
+        assert_eq!(top.iter().map(|c| c.surface.as_str()).collect::<Vec<_>>(), ["辛", "甲", "乙", "丙"]);
+    }
 
     #[test]
     fn explicit_and_implicit_okuri_and_extended_inflections_work() {

@@ -1058,7 +1058,7 @@ impl ImeSession {
             let sticky_was_armed = self.sticky_armed;
             self.sticky_armed = false;
             let mut auto_convert = false;
-            let rules = self.romaji_rules.clone();
+            let rules = &self.romaji_rules;
             let bilingual_on = self.config.enable_bilingual_shift;
 
             if let Phase::Composing {
@@ -1140,7 +1140,7 @@ impl ImeSession {
         // Normal char inside `▽`
         self.sticky_armed = false;
         let mut auto_convert = false;
-        let rules = self.romaji_rules.clone();
+        let rules = &self.romaji_rules;
         if let Phase::Composing {
             kana,
             cursor_char,
@@ -1711,7 +1711,7 @@ impl ImeSession {
         if !ev.ctrl {
             if let Some(ch) = ev.unicode {
                 if !ch.is_control() {
-                    let rules = self.romaji_rules.clone();
+                    let rules = &self.romaji_rules;
                     if let Phase::Composing {
                         kana,
                         cursor_char,
@@ -2310,7 +2310,7 @@ impl ImeSession {
 
     fn handle_composing_erase(&mut self, is_delete: bool) {
         let mut should_idle = false;
-        let rules = self.romaji_rules.clone();
+        let rules = &self.romaji_rules;
         let is_skk_bilingual =
             self.config.style == InputStyle::SkkHybrid && self.config.enable_bilingual_shift;
         if let Phase::Composing {

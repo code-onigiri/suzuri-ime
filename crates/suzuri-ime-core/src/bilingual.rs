@@ -454,10 +454,12 @@ pub fn generate_bilingual_english_candidates(
         None
     };
 
+    let history = engine.history.prepare_query(&lower, left_context, &[]);
+    let tails = suzuri_skk::freq::LeftTailCache::new(left_context);
     let mut ranked: Vec<RankedCandidate> = forms
         .into_iter()
         .map(|(surf, ann, base_prior)| {
-            let st = engine.dict.freq.candidate_stats(left_context, &surf, &surf);
+            let st = engine.dict.freq.candidate_stats_cached(&tails, &surf, &surf);
             let cl = if !engine.dict.colloc.is_empty() {
                 engine.dict.colloc.score_candidate(&cues, &surf, &surf)
             } else {
@@ -467,9 +469,7 @@ pub fn generate_bilingual_english_candidates(
                 .as_ref()
                 .map(|sc| engine.dict.sem.score_candidate(sc, &surf, &surf))
                 .unwrap_or_default();
-            let hist = engine
-                .history
-                .query_signals(&lower, left_context, &[], &surf);
+            let hist = history(&surf);
 
             let broken_boost = if romaji_broken { 4.5 } else { 0.0 };
             let camel_boost = if explicit_camelcase && has_canonical.is_none() && surf == capitalize_first(raw_ascii) {

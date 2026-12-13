@@ -49,15 +49,17 @@ impl HistoryStore {
         &self.path
     }
 
-    pub fn save(&self, history: &SessionHistory) -> io::Result<()> {
+    pub fn save(&self, history: &mut SessionHistory) -> io::Result<()> {
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
         }
         let tmp = self.path.with_extension("tsv.tmp");
-        fs::write(&tmp, history.serialize_tsv())?;
+        let serialized = history.serialize_tsv();
+        fs::write(&tmp, serialized)?;
         fs::rename(&tmp, &self.path)?;
+        history.mark_persisted();
         Ok(())
     }
 }

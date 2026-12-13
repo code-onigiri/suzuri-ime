@@ -163,6 +163,28 @@ def main() -> None:
             cli.send_special(sid, KEY_ESCAPE)
             print("[OK] #4 Commit Undo + #9 History persistence verified")
 
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": "今日は"})
+            for ch in "Toru":
+                cli.send_char(sid, ch)
+            correction_candidates = cli.send_special(sid, KEY_SPACE)["candidates"]
+            assert len(correction_candidates) > 1, correction_candidates
+
+            cli.call({"op": "select", "sid": sid, "index": 1})
+            assert any(line.split(chr(9), 1)[0] == "C" for line in history_file.read_text(encoding="utf-8").splitlines())
+            cli.send_special(sid, KEY_BACKSPACE, ctrl=True)
+            assert not any(line.split(chr(9), 1)[0] == "C" for line in history_file.read_text(encoding="utf-8").splitlines())
+            cli.send_special(sid, KEY_ESCAPE)
+            print("[OK] Correction learning + undo are persisted")
+
+            history_before_noop_undo = history_file.read_bytes()
+            history_mtime_before_noop_undo = history_file.stat().st_mtime_ns
+            r_noop_undo = cli.send_special(sid, KEY_BACKSPACE, ctrl=True)
+            assert r_noop_undo["delete_surrounding_chars"] == 0, r_noop_undo
+            assert history_file.read_bytes() == history_before_noop_undo
+            assert history_file.stat().st_mtime_ns == history_mtime_before_noop_undo
+            print("[OK] No-op undo leaves persisted history untouched")
+
+
             # 3. Meltype-style Bilingual Shift mode (including initial uppercase & lowercase)!
             for raw, expected in [
                 ("Google", "Google"),
@@ -233,10 +255,16 @@ def main() -> None:
             print(f"[OK] #10 Dynamic numeric ({ntop[0]}) + date candidates verified")
 
             # 5. z-symbols (#2) + Shift+L Bilingual (`Linux`!) + `la` -> `ぁ` (Latin switch OFF by default!)
+            history_before_nonlearning = history_file.read_bytes()
+            history_mtime_before_nonlearning = history_file.stat().st_mtime_ns
+            cli.call({"op": "config", "sid": sid, "enable_history_learning": False})
             z_out = ""
             for ch in "zhzlz.":
                 z_out += cli.send_char(sid, ch)["commit"]
             assert z_out == "←→…", repr(z_out)
+            assert history_file.read_bytes() == history_before_nonlearning
+            assert history_file.stat().st_mtime_ns == history_mtime_before_nonlearning
+            cli.call({"op": "config", "sid": sid, "enable_history_learning": True})
 
             # With default `enable_latin_mode_switch=False`, `Shift+L` starts bilingual `▽Linux` -> `Linux`!
             for ch in "Linux":

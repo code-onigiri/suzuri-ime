@@ -38,8 +38,7 @@ pub fn has_real_dict_entry(engine: &SuzuriSkkEngine, reading: &str) -> bool {
 
 /// Segment a full hiragana reading into bunsetsu slices (in character ranges).
 pub fn segment_reading(engine: &SuzuriSkkEngine, reading: &str) -> Vec<String> {
-    let chars: Vec<char> = reading.chars().collect();
-    let n = chars.len();
+    let n = reading.chars().count();
     if n == 0 {
         return Vec::new();
     }
@@ -83,11 +82,20 @@ pub fn segment_reading(engine: &SuzuriSkkEngine, reading: &str) -> Vec<String> {
             } else if is_particle(sub) {
                 // Particles & common auxiliaries are clean segment boundaries
                 1.5 + 2.0 * (len as f32)
-            } else if len >= 2 && has_real_dict_entry(engine, sub) {
+            } else if len >= 2 {
+                // Keep the original four-candidate existence check, while reusing the
+                // eight candidates needed for frequency scoring.
+                let top_cands = engine.dict.generate_candidates(sub, None, true, 8);
+                if !top_cands
+                    .iter()
+                    .take(4)
+                    .any(|c| c.source != CandidateSource::Fallback)
+                {
+                    continue;
+                }
                 // Scale both base and frequency score by `len` and subtract a strong
                 // per-segment penalty (-3.0) so whole words (`しゃしん`) decisively beat
                 // fragmented splits (`しゃ` + `しん`).
-                let top_cands = engine.dict.generate_candidates(sub, None, true, 8);
                 let mut best_freq = 0.0f32;
                 for c in &top_cands {
                     if c.source != CandidateSource::Fallback && c.freq_prior > best_freq {

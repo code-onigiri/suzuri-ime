@@ -29,7 +29,7 @@ const MAGIC_V8: &[u8; 8] = b"SZSK0008";
 const MAGIC_V9: &[u8; 8] = b"SZSK0009";
 pub const FUSION_IN_DIM: usize = 52;
 const MAX_STACK_D: usize = 128;
-const MAX_STACK_K: usize = 64;
+pub(crate) const MAX_STACK_K: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct NeuralReranker {

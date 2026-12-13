@@ -1,7 +1,7 @@
 //! 統合 SKK 変換エンジン (`SuzuriSkkEngine`) — 2段ファネル (`Top-24` 集中 NN 評価) 対応。
 
 use crate::colloc::{CollocScore, CollocTable};
-use crate::dict::{Candidate, CandidateKind, CandidateSource, SkkDict};
+use crate::dict::{Candidate, CandidateKind, CandidateSource, SkkDict, apply_order};
 use crate::features::is_symbol_only;
 use crate::freq::{CandidateStats, LeftTailCache};
 use crate::history::{HistorySignals, SessionHistory};
@@ -115,17 +115,8 @@ impl SuzuriSkkEngine {
         }
 
         let hist_key = make_history_key(req.reading, req.okuri);
-        let mut hist_signals: Vec<HistorySignals> = cands
-            .iter()
-            .map(|c| {
-                self.history.query_signals(
-                    &hist_key,
-                    req.left_context,
-                    req.global_context,
-                    &c.surface,
-                )
-            })
-            .collect();
+        let history = self.history.prepare_query(&hist_key, req.left_context, req.global_context);
+        let mut hist_signals: Vec<_> = cands.iter().map(|c| history(&c.surface)).collect();
 
         let left_tails = LeftTailCache::new(req.left_context);
         let mut stats: Vec<CandidateStats> = cands
@@ -137,7 +128,8 @@ impl SuzuriSkkEngine {
             })
             .collect();
 
-        let cues = if !self.dict.colloc.is_empty() || !self.dict.sem.is_empty() {
+        let use_sem = self.model.is_some() && !self.dict.sem.is_empty();
+        let cues = if !self.dict.colloc.is_empty() || use_sem {
             CollocTable::extract_left_cues(req.left_context, req.global_context)
         } else {
             Default::default()
@@ -152,17 +144,14 @@ impl SuzuriSkkEngine {
             vec![CollocScore::default(); cands.len()]
         };
 
-        let mut sems: Vec<SemScore> = if !self.dict.sem.is_empty() {
-            let sem_cache = self.dict.sem.prepare_query(&cues);
-            cands
-                .iter()
-                .map(|c| self.dict.sem.score_candidate(&sem_cache, &c.surface, &c.stem))
-                .collect()
+        let nn_k = self.config.neural_top_k.clamp(1, crate::model::MAX_STACK_K).min(cands.len());
+        // When all candidates reach the NN, the statistical ranking is never consumed.
+        let stat_cands: &[Candidate] = if self.model.is_some() && nn_k == cands.len() {
+            &[]
         } else {
-            vec![SemScore::default(); cands.len()]
+            &cands
         };
-
-        let stat_scores: Vec<f32> = cands
+        let mut scores: Vec<f32> = stat_cands
             .iter()
             .zip(&stats)
             .zip(&collocs)
@@ -192,63 +181,43 @@ impl SuzuriSkkEngine {
             })
             .collect();
 
-        let neural_scores: Vec<f32> = if let Some(ref model) = self.model {
-            let nn_k = self.config.neural_top_k.max(1).min(cands.len());
+        if let Some(model) = &self.model {
             if cands.len() > nn_k {
-                // Stage-1 -> Stage-2 ファネル: 統計+共起+履歴の上位 nn_k 件だけを先頭へ並べて NN 評価
                 let mut order: Vec<usize> = (0..cands.len()).collect();
                 order.select_nth_unstable_by(nn_k, |&a, &b| {
-                    stat_scores[b]
-                        .partial_cmp(&stat_scores[a])
-                        .unwrap_or(std::cmp::Ordering::Equal)
+                    scores[b].partial_cmp(&scores[a]).unwrap_or(std::cmp::Ordering::Equal)
                 });
-                let mut new_cands: Vec<Candidate> = Vec::with_capacity(cands.len());
-                let mut slots: Vec<Option<Candidate>> = cands.into_iter().map(Some).collect();
-                for &i in &order {
-                    if let Some(c) = slots[i].take() {
-                        new_cands.push(c);
-                    }
-                }
-                let new_stats: Vec<CandidateStats> = order.iter().map(|&i| stats[i]).collect();
-                let new_collocs: Vec<CollocScore> = order.iter().map(|&i| collocs[i]).collect();
-                let new_sems: Vec<SemScore> = order.iter().map(|&i| sems[i]).collect();
-                let new_hists: Vec<HistorySignals> =
-                    order.iter().map(|&i| hist_signals[i]).collect();
-                let tail_stat: Vec<f32> = order[nn_k..].iter().map(|&i| stat_scores[i]).collect();
-                cands = new_cands;
-                stats = new_stats;
-                collocs = new_collocs;
-                sems = new_sems;
-                hist_signals = new_hists;
-
-                let mut ns = self.score_with_ensemble(
-                    model,
-                    req,
-                    &cands[..nn_k],
-                    &stats[..nn_k],
-                    &collocs[..nn_k],
-                    &sems[..nn_k],
-                    &[],
-                );
-                let min_top = ns.iter().copied().fold(f32::INFINITY, f32::min);
-                for ts in tail_stat {
-                    ns.push(min_top - 5.0 + 0.1 * ts);
-                }
-                ns
-            } else {
-                self.score_with_ensemble(
-                    model,
-                    req,
-                    &cands,
-                    &stats,
-                    &collocs,
-                    &sems,
-                    &[],
-                )
+                apply_order(&mut order, |a, b| {
+                    cands.swap(a, b);
+                    stats.swap(a, b);
+                    collocs.swap(a, b);
+                    hist_signals.swap(a, b);
+                    scores.swap(a, b);
+                });
             }
-        } else {
-            stat_scores
-        };
+
+            let top = &cands[..nn_k];
+            let sems: Vec<_> = if use_sem {
+                let cache = self.dict.sem.prepare_query(&cues);
+                top.iter()
+                    .map(|c| self.dict.sem.score_candidate(&cache, &c.surface, &c.stem))
+                    .collect()
+            } else {
+                vec![SemScore::default(); nn_k]
+            };
+            let neural = self.score_with_ensemble(
+                model, req, top, &stats[..nn_k], &collocs[..nn_k], &sems, &[],
+            );
+            if scores.is_empty() {
+                scores = neural;
+            } else {
+                let min_top = neural.iter().copied().fold(f32::INFINITY, f32::min);
+                scores[..nn_k].copy_from_slice(&neural);
+                for score in &mut scores[nn_k..] {
+                    *score = min_top - 5.0 + 0.1 * *score;
+                }
+            }
+        }
 
         // 辞書に明示エントリ (dict_prior >= 0.95) がある場合、コーパス頻度ゼロの自動カナフォールバック
         // （例: 「シンニーサ」vs「新NISA」、「チャットジーピーティー」vs「ChatGPT」）が誤って1位を奪うのを防ぐ。
@@ -259,7 +228,7 @@ impl SuzuriSkkEngine {
 
         let mut ranked: Vec<RankedCandidate> = cands
             .into_iter()
-            .zip(neural_scores)
+            .zip(scores)
             .zip(stats)
             .zip(hist_signals)
             .map(|(((candidate, neural_score), st), history)| {
