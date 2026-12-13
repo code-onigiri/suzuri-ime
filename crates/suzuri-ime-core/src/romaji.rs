@@ -32,12 +32,24 @@ pub enum RomajiPreset {
     Azik,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RomajiRules {
     pub preset: RomajiPreset,
     pub punct: PunctStyle,
+    pub enable_z_symbols: bool,
     /// Sorted custom `(romaji, output)` overrides loaded from `~/.config/suzuri-ime/romaji.tsv`.
     pub custom: Vec<(String, String)>,
+}
+
+impl Default for RomajiRules {
+    fn default() -> Self {
+        Self {
+            preset: RomajiPreset::Standard,
+            punct: PunctStyle::Jp,
+            enable_z_symbols: true,
+            custom: Vec::new(),
+        }
+    }
 }
 
 impl RomajiRules {
@@ -76,10 +88,13 @@ impl RomajiRules {
                 return Some(AZIK_TABLE[idx].1);
             }
         }
-        ROMAJI_TABLE
-            .binary_search_by_key(&s, |&(k, _)| k)
-            .ok()
-            .map(|i| ROMAJI_TABLE[i].1)
+        if let Ok(i) = ROMAJI_TABLE.binary_search_by_key(&s, |&(k, _)| k) {
+            if !self.enable_z_symbols && is_z_symbol_key(s) {
+                return None;
+            }
+            return Some(ROMAJI_TABLE[i].1);
+        }
+        None
     }
 
     pub fn has_prefix(&self, prefix: &str) -> bool {
@@ -107,10 +122,16 @@ impl RomajiRules {
             }
         }
         let idx = ROMAJI_TABLE.partition_point(|&(k, _)| k < prefix);
-        ROMAJI_TABLE
-            .get(idx)
-            .map(|&(k, _)| k.starts_with(prefix))
-            .unwrap_or(false)
+        for &(k, _) in ROMAJI_TABLE.iter().skip(idx) {
+            if !k.starts_with(prefix) {
+                break;
+            }
+            if !self.enable_z_symbols && is_z_symbol_key(k) {
+                continue;
+            }
+            return true;
+        }
+        false
     }
 
     pub fn punct_match(&self, c: char) -> Option<&'static str> {
@@ -448,6 +469,13 @@ pub fn hira_to_halfwidth_kata(s: &str) -> String {
         out.push_str(mapped);
     }
     out
+}
+
+fn is_z_symbol_key(s: &str) -> bool {
+    matches!(
+        s,
+        "z " | "z," | "z-" | "z." | "z/" | "z[" | "z]" | "zh" | "zj" | "zk" | "zl"
+    )
 }
 
 fn is_geminate_consonant(c: char) -> bool {

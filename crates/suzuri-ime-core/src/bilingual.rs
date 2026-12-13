@@ -33,6 +33,17 @@ pub fn looks_like_english(raw: &str) -> bool {
         && raw.chars().any(|c| c.is_ascii_alphabetic())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BilingualCasePolicy {
+    /// Respect typed initial case (`Shift+H` -> `Hello`, `;h` -> `hello`).
+    #[default]
+    PreserveTyped,
+    /// Prefer lowercase (`hello`) first for non-canonical words.
+    PreferLower,
+    /// Prefer capitalized (`Hello`) first for non-canonical words.
+    PreferCapitalized,
+}
+
 /// Generate and score Meltype-style English/tech candidates for `raw_ascii` in `▽` mode.
 ///
 /// `explicit_camelcase`: true if the user explicitly typed uppercase mid-word (e.g. `TypeScript`, `GitHub`).
@@ -42,6 +53,8 @@ pub fn generate_bilingual_english_candidates(
     raw_ascii: &str,
     romaji_broken: bool,
     explicit_camelcase: bool,
+    case_policy: BilingualCasePolicy,
+    include_fallback_english: bool,
 ) -> Vec<RankedCandidate> {
     if !looks_like_english(raw_ascii) {
         return Vec::new();
@@ -50,10 +63,14 @@ pub fn generate_bilingual_english_candidates(
     let lower = raw_ascii.to_ascii_lowercase();
     let title_str = capitalize_first(&lower);
     let upper_str = lower.to_ascii_uppercase();
-    let started_upper = raw_ascii
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_uppercase());
+    let started_upper = match case_policy {
+        BilingualCasePolicy::PreserveTyped => raw_ascii
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase()),
+        BilingualCasePolicy::PreferLower => false,
+        BilingualCasePolicy::PreferCapitalized => true,
+    };
     let mut forms: Vec<(String, &'static str, f32)> = Vec::new();
 
     // 1. Canonical tech / brand casing (sorted binary search)
@@ -171,7 +188,7 @@ pub fn generate_bilingual_english_candidates(
         if lower.len() <= 4 && !forms.iter().any(|(s, _, _)| s == &upper_str) {
             forms.push((upper_str, "[英大文字]", 1.2));
         }
-    } else if lower.len() >= 3 {
+    } else if include_fallback_english && lower.len() >= 3 {
         // Low-priority English candidates appended behind Japanese kanji so users can still
         // select `Suzuri` / `suzuri` without leaving `▽` conversion, while never disrupting Japanese Top-3!
         let (p1, p2) = if started_upper {

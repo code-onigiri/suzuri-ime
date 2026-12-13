@@ -33,14 +33,32 @@ struct ServerResponse {
 
 struct ClientConfigPayload {
     std::string style = "skk_hybrid";
+    std::string initialMode = "hiragana";
+    std::string shiftAction = "start_conversion";
     std::string stickyShift = ";";
+    bool allowImplicitOkuri = true;
+    bool allowExplicitOkuri = true;
+    bool skkAutoCommit = true;
+    bool enterSendsNewline = false;
+    bool spaceCyclesToRegister = true;
+    bool showSkkMarkers = true;
     int pageSize = 9;
     bool showAnnotations = true;
     std::string selectKeys = "digits";
+    std::string customSelectChars;
     std::string punctStyle = "jp";
+    bool enableZSymbols = true;
     std::string romajiPreset = "standard";
     bool dynamicCompletion = false;
     bool bilingualShift = true;
+    std::string bilingualCasePolicy = "preserve_typed";
+    bool includeFallbackEnglish = true;
+    bool enableDynamicDate = true;
+    bool enableDynamicNumeric = true;
+    bool enableHistoryLearning = true;
+    bool resetModeOnFocusIn = false;
+    double mruWeight = 0.20;
+    double correctionWeight = 3.50;
 };
 
 class SuzuriClient {
@@ -62,6 +80,7 @@ public:
     bool sendConfig(const ClientConfigPayload &cfg);
     bool sendSetStyle(uint64_t sid, const std::string &style, std::string &modeLabelOut);
     bool sendSetMode(uint64_t sid, const std::string &mode, std::string &modeLabelOut);
+    bool sendToggleLatin(uint64_t sid, std::string &modeLabelOut);
     bool sendReloadDict();
 
 private:

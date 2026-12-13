@@ -1,9 +1,40 @@
 //! Zero-dependency, minimal JSON-line IPC protocol for `suzuri-server` <-> `fcitx5-suzuri`.
 
 use suzuri_ime_core::{
-    ImeResponse, InputMode, InputStyle, KeyEvent, PreeditStyle, PunctStyle, RomajiPreset,
-    SelectKeys,
+    BilingualCasePolicy, ImeResponse, InputMode, InputStyle, KeyEvent, PreeditStyle, PunctStyle,
+    RomajiPreset, SelectKeys, ShiftAction,
 };
+
+#[derive(Debug, Default)]
+pub struct ConfigPatch {
+    pub style: Option<InputStyle>,
+    pub initial_mode: Option<InputMode>,
+    pub shift_action: Option<ShiftAction>,
+    pub sticky_shift: Option<Option<char>>,
+    pub allow_implicit_okuri: Option<bool>,
+    pub allow_explicit_okuri: Option<bool>,
+    pub skk_auto_commit: Option<bool>,
+    pub enter_sends_newline: Option<bool>,
+    pub space_cycles_to_register: Option<bool>,
+    pub show_skk_markers: Option<bool>,
+    pub page_size: Option<usize>,
+    pub show_annotations: Option<bool>,
+    pub select_keys: Option<SelectKeys>,
+    pub custom_select_chars: Option<String>,
+    pub punct_style: Option<PunctStyle>,
+    pub enable_z_symbols: Option<bool>,
+    pub romaji_preset: Option<RomajiPreset>,
+    pub dynamic_completion: Option<bool>,
+    pub bilingual_shift: Option<bool>,
+    pub bilingual_case_policy: Option<BilingualCasePolicy>,
+    pub include_fallback_english: Option<bool>,
+    pub enable_dynamic_date: Option<bool>,
+    pub enable_dynamic_numeric: Option<bool>,
+    pub enable_history_learning: Option<bool>,
+    pub reset_mode_on_focus_in: Option<bool>,
+    pub mru_weight: Option<f32>,
+    pub correction_weight: Option<f32>,
+}
 
 #[derive(Debug)]
 pub enum Request {
@@ -31,19 +62,14 @@ pub enum Request {
     },
     Config {
         sid: Option<u64>,
-        style: Option<InputStyle>,
-        sticky_shift: Option<Option<char>>,
-        page_size: Option<usize>,
-        show_annotations: Option<bool>,
-        select_keys: Option<SelectKeys>,
-        punct_style: Option<PunctStyle>,
-        romaji_preset: Option<RomajiPreset>,
-        dynamic_completion: Option<bool>,
-        bilingual_shift: Option<bool>,
+        patch: ConfigPatch,
     },
     SetMode {
         sid: u64,
         mode: InputMode,
+    },
+    ToggleLatin {
+        sid: u64,
     },
     SetStyle {
         sid: u64,
@@ -90,46 +116,75 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         "reset" => Ok(Request::Reset { sid }),
         "close" => Ok(Request::Close { sid }),
         "config" => {
-            let style = extract_str(line, "style").and_then(|s| match s.as_str() {
-                "skk_hybrid" | "skk" => Some(InputStyle::SkkHybrid),
-                "standard" | "std" => Some(InputStyle::Standard),
-                _ => None,
-            });
-            let sticky_shift = extract_str(line, "sticky_shift").map(|s| s.chars().next());
-            let page_size = extract_u64(line, "page_size").map(|v| v as usize);
-            let show_annotations = extract_bool(line, "show_annotations");
-            let select_keys = extract_str(line, "select_keys").and_then(|s| match s.as_str() {
-                "home_row" | "homerow" | "asdfjkl" => Some(SelectKeys::HomeRow),
-                "digits" | "numbers" => Some(SelectKeys::Digits),
-                _ => None,
-            });
-            let punct_style = extract_str(line, "punct_style").and_then(|s| match s.as_str() {
-                "jp" => Some(PunctStyle::Jp),
-                "wide_comma_period" => Some(PunctStyle::WideCommaPeriod),
-                "jp_comma_wide_period" => Some(PunctStyle::JpCommaWidePeriod),
-                "wide_comma_jp_period" => Some(PunctStyle::WideCommaJpPeriod),
-                _ => None,
-            });
-            let romaji_preset =
-                extract_str(line, "romaji_preset").and_then(|s| match s.as_str() {
+            let patch = ConfigPatch {
+                style: extract_str(line, "style").and_then(|s| match s.as_str() {
+                    "skk_hybrid" | "skk" => Some(InputStyle::SkkHybrid),
+                    "standard" | "std" => Some(InputStyle::Standard),
+                    _ => None,
+                }),
+                initial_mode: extract_str(line, "initial_mode").and_then(|s| match s.as_str() {
+                    "hiragana" => Some(InputMode::Hiragana),
+                    "katakana" => Some(InputMode::Katakana),
+                    "latin" | "ascii" => Some(InputMode::Latin),
+                    "fullwidth_latin" => Some(InputMode::FullwidthLatin),
+                    _ => None,
+                }),
+                shift_action: extract_str(line, "shift_action").and_then(|s| match s.as_str() {
+                    "start_conversion" => Some(ShiftAction::StartConversion),
+                    "direct_ascii" => Some(ShiftAction::DirectAscii),
+                    "toggle_latin" => Some(ShiftAction::ToggleLatin),
+                    _ => None,
+                }),
+                sticky_shift: extract_str(line, "sticky_shift").map(|s| s.chars().next()),
+                allow_implicit_okuri: extract_bool(line, "allow_implicit_okuri"),
+                allow_explicit_okuri: extract_bool(line, "allow_explicit_okuri"),
+                skk_auto_commit: extract_bool(line, "skk_auto_commit"),
+                enter_sends_newline: extract_bool(line, "enter_sends_newline"),
+                space_cycles_to_register: extract_bool(line, "space_cycles_to_register"),
+                show_skk_markers: extract_bool(line, "show_skk_markers"),
+                page_size: extract_u64(line, "page_size").map(|v| v as usize),
+                show_annotations: extract_bool(line, "show_annotations"),
+                select_keys: extract_str(line, "select_keys").and_then(|s| match s.as_str() {
+                    "home_row" | "homerow" | "asdfjkl" => Some(SelectKeys::HomeRow),
+                    "digits" | "numbers" => Some(SelectKeys::Digits),
+                    _ => None,
+                }),
+                custom_select_chars: extract_str(line, "custom_select_chars"),
+                punct_style: extract_str(line, "punct_style").and_then(|s| match s.as_str() {
+                    "jp" => Some(PunctStyle::Jp),
+                    "wide_comma_period" => Some(PunctStyle::WideCommaPeriod),
+                    "jp_comma_wide_period" => Some(PunctStyle::JpCommaWidePeriod),
+                    "wide_comma_jp_period" => Some(PunctStyle::WideCommaJpPeriod),
+                    _ => None,
+                }),
+                enable_z_symbols: extract_bool(line, "enable_z_symbols"),
+                romaji_preset: extract_str(line, "romaji_preset").and_then(|s| match s.as_str() {
                     "azik" => Some(RomajiPreset::Azik),
                     "standard" => Some(RomajiPreset::Standard),
                     _ => None,
-                });
-            let dynamic_completion = extract_bool(line, "dynamic_completion");
-            let bilingual_shift = extract_bool(line, "bilingual_shift");
+                }),
+                dynamic_completion: extract_bool(line, "dynamic_completion"),
+                bilingual_shift: extract_bool(line, "bilingual_shift"),
+                bilingual_case_policy: extract_str(line, "bilingual_case_policy").and_then(|s| {
+                    match s.as_str() {
+                        "preserve_typed" => Some(BilingualCasePolicy::PreserveTyped),
+                        "prefer_lower" => Some(BilingualCasePolicy::PreferLower),
+                        "prefer_capitalized" => Some(BilingualCasePolicy::PreferCapitalized),
+                        _ => None,
+                    }
+                }),
+                include_fallback_english: extract_bool(line, "include_fallback_english"),
+                enable_dynamic_date: extract_bool(line, "enable_dynamic_date"),
+                enable_dynamic_numeric: extract_bool(line, "enable_dynamic_numeric"),
+                enable_history_learning: extract_bool(line, "enable_history_learning"),
+                reset_mode_on_focus_in: extract_bool(line, "reset_mode_on_focus_in"),
+                mru_weight: extract_f32(line, "mru_weight"),
+                correction_weight: extract_f32(line, "correction_weight"),
+            };
             let sid_opt = extract_u64(line, "sid");
             Ok(Request::Config {
                 sid: sid_opt,
-                style,
-                sticky_shift,
-                page_size,
-                show_annotations,
-                select_keys,
-                punct_style,
-                romaji_preset,
-                dynamic_completion,
-                bilingual_shift,
+                patch,
             })
         }
         "set_mode" => {
@@ -141,6 +196,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             };
             Ok(Request::SetMode { sid, mode })
         }
+        "toggle_latin" => Ok(Request::ToggleLatin { sid }),
         "set_style" => {
             let style = match extract_str(line, "style").as_deref() {
                 Some("standard") | Some("std") => InputStyle::Standard,
@@ -291,6 +347,19 @@ fn extract_u64(json: &str, key: &str) -> Option<u64> {
         None
     } else {
         digits.parse().ok()
+    }
+}
+
+fn extract_f32(json: &str, key: &str) -> Option<f32> {
+    let val = find_key_value_start(json, key)?;
+    let num: String = val
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | '-'))
+        .collect();
+    if num.is_empty() {
+        None
+    } else {
+        num.parse().ok()
     }
 }
 

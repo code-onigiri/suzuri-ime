@@ -1,9 +1,11 @@
 #include "suzuri_engine.h"
 #include "json_lite.h"
 
+#include <cstdlib>
 #include <fcitx-utils/key.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/candidatelist.h>
+#include <fcitx/inputmethodentry.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/statusarea.h>
 #include <fcitx/surroundingtext.h>
@@ -41,6 +43,11 @@ SuzuriEngine::SuzuriEngine(fcitx::Instance *instance)
     : instance_(instance),
       factory_([](fcitx::InputContext &) { return new SuzuriState(); }) {
     instance_->inputContextManager().registerProperty("suzuriState", &factory_);
+    globalKeyWatcher_ = instance_->watchEvent(
+        fcitx::EventType::InputContextKeyEvent, fcitx::EventWatcherPhase::PreInputMethod,
+        [this](fcitx::Event &event) {
+            handleGlobalKeyEvent(static_cast<fcitx::KeyEvent &>(event));
+        });
     initMenuActions();
     reloadConfig();
 }
@@ -166,10 +173,42 @@ void SuzuriEngine::pushConfigToServer() {
     client_.setAutoStart(*config_.autoStartServer, *config_.serverCommand);
     ClientConfigPayload p;
     p.style = (*config_.inputStyle == SuzuriInputStyle::Standard) ? "standard" : "skk_hybrid";
+    switch (*config_.initialMode) {
+    case SuzuriInitialMode::Katakana:
+        p.initialMode = "katakana";
+        break;
+    case SuzuriInitialMode::Latin:
+        p.initialMode = "latin";
+        break;
+    case SuzuriInitialMode::FullwidthLatin:
+        p.initialMode = "fullwidth_latin";
+        break;
+    default:
+        p.initialMode = "hiragana";
+        break;
+    }
+    switch (*config_.shiftAction) {
+    case SuzuriShiftAction::DirectAscii:
+        p.shiftAction = "direct_ascii";
+        break;
+    case SuzuriShiftAction::ToggleLatin:
+        p.shiftAction = "toggle_latin";
+        break;
+    default:
+        p.shiftAction = "start_conversion";
+        break;
+    }
     p.stickyShift = *config_.stickyShift;
+    p.allowImplicitOkuri = *config_.allowImplicitOkuri;
+    p.allowExplicitOkuri = *config_.allowExplicitOkuri;
+    p.skkAutoCommit = *config_.skkAutoCommit;
+    p.enterSendsNewline = *config_.enterSendsNewline;
+    p.spaceCyclesToRegister = *config_.spaceCyclesToRegister;
+    p.showSkkMarkers = *config_.showSkkMarkers;
     p.pageSize = *config_.pageSize;
     p.showAnnotations = *config_.showAnnotations;
     p.selectKeys = (*config_.selectKeys == SuzuriSelectKeys::HomeRow) ? "home_row" : "digits";
+    p.customSelectChars = *config_.customSelectChars;
     switch (*config_.punctStyle) {
     case SuzuriPunctStyle::WideCommaPeriod:
         p.punctStyle = "wide_comma_period";
@@ -184,10 +223,128 @@ void SuzuriEngine::pushConfigToServer() {
         p.punctStyle = "jp";
         break;
     }
+    p.enableZSymbols = *config_.enableZSymbols;
     p.romajiPreset = (*config_.romajiPreset == SuzuriRomajiPreset::Azik) ? "azik" : "standard";
     p.dynamicCompletion = *config_.enableDynamicCompletion;
     p.bilingualShift = *config_.enableBilingualShift;
+    switch (*config_.bilingualCasePolicy) {
+    case SuzuriBilingualCasePolicy::PreferLower:
+        p.bilingualCasePolicy = "prefer_lower";
+        break;
+    case SuzuriBilingualCasePolicy::PreferCapitalized:
+        p.bilingualCasePolicy = "prefer_capitalized";
+        break;
+    default:
+        p.bilingualCasePolicy = "preserve_typed";
+        break;
+    }
+    p.includeFallbackEnglish = *config_.includeFallbackEnglish;
+    p.enableDynamicDate = *config_.enableDynamicDate;
+    p.enableDynamicNumeric = *config_.enableDynamicNumeric;
+    p.enableHistoryLearning = *config_.enableHistoryLearning;
+    p.resetModeOnFocusIn = *config_.resetModeOnFocusIn;
+    auto parseDoubleOr = [](const std::string &s, double fallback) -> double {
+        if (s.empty()) return fallback;
+        char *end = nullptr;
+        double v = std::strtod(s.c_str(), &end);
+        return (end && end != s.c_str()) ? v : fallback;
+    };
+    p.mruWeight = parseDoubleOr(*config_.mruWeight, 0.20);
+    p.correctionWeight = parseDoubleOr(*config_.correctionWeight, 3.50);
     client_.sendConfig(p);
+}
+
+void SuzuriEngine::handleGlobalKeyEvent(fcitx::KeyEvent &keyEvent) {
+    if (*config_.shiftTapAction != SuzuriShiftTapAction::ToggleSuzuriAndJp) {
+        return;
+    }
+    auto *ic = keyEvent.inputContext();
+    if (!ic) {
+        return;
+    }
+    auto *state = ic->propertyFor(&factory_);
+    const auto *entry = instance_->inputMethodEntry(ic);
+    const std::string imName = entry ? entry->uniqueName() : std::string();
+    const bool isSuzuri = (imName == "suzuri");
+    const bool isKeyboard = (imName.rfind("keyboard-", 0) == 0);
+    if (!isSuzuri && !isKeyboard) {
+        state->shiftTapPending = false;
+        state->shiftTapSym = FcitxKey_None;
+        return;
+    }
+
+    const auto key = keyEvent.rawKey();
+    const auto rawSym = key.sym();
+    if (keyEvent.isRelease()) {
+        if (state->shiftTapPending && rawSym == state->shiftTapSym) {
+            state->shiftTapPending = false;
+            state->shiftTapSym = FcitxKey_None;
+            if (isSuzuri) {
+                instance_->deactivate();
+            } else {
+                instance_->setCurrentInputMethod(ic, "suzuri", false);
+            }
+            keyEvent.filterAndAccept();
+        }
+        return;
+    }
+
+    const auto states = key.states();
+    const bool otherMods = states.test(fcitx::KeyState::Ctrl) ||
+                           states.test(fcitx::KeyState::Alt) ||
+                           states.test(fcitx::KeyState::Super);
+    if (isTrackedShiftSym(rawSym) && !otherMods) {
+        state->shiftTapPending = true;
+        state->shiftTapSym = rawSym;
+    } else {
+        state->shiftTapPending = false;
+        state->shiftTapSym = FcitxKey_None;
+    }
+}
+
+bool SuzuriEngine::isTrackedShiftSym(fcitx::KeySym sym) const {
+    switch (*config_.shiftTapSide) {
+    case SuzuriShiftTapSide::LeftOnly:
+        return sym == FcitxKey_Shift_L;
+    case SuzuriShiftTapSide::RightOnly:
+        return sym == FcitxKey_Shift_R;
+    default:
+        return sym == FcitxKey_Shift_L || sym == FcitxKey_Shift_R;
+    }
+}
+
+void SuzuriEngine::handleShiftTapAction(fcitx::InputContext *ic) {
+    auto *state = ic->propertyFor(&factory_);
+    switch (*config_.shiftTapAction) {
+    case SuzuriShiftTapAction::None:
+        break;
+    case SuzuriShiftTapAction::ToggleLatinMode: {
+        std::string lbl;
+        if (client_.sendToggleLatin(sessionId(ic), lbl) && !lbl.empty()) {
+            state->modeLabel = lbl;
+            if (menuAction_) menuAction_->setShortText(lbl);
+            ic->inputPanel().reset();
+            ic->updatePreedit();
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+        }
+        break;
+    }
+    case SuzuriShiftTapAction::ToggleSuzuriAndJp: {
+        instance_->deactivate();
+        break;
+    }
+    case SuzuriShiftTapAction::ToggleInputStyle: {
+        std::string next = (state->modeLabel.find("[常]") != std::string::npos) ? "skk_hybrid" : "standard";
+        std::string lbl;
+        if (client_.sendSetStyle(sessionId(ic), next, lbl) && !lbl.empty()) {
+            state->modeLabel = lbl;
+            if (menuAction_) menuAction_->setShortText(lbl);
+            ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
+        }
+        break;
+    }
+    }
 }
 
 void SuzuriEngine::reloadConfig() {
@@ -242,11 +399,39 @@ void SuzuriEngine::selectCandidate(fcitx::InputContext *ic, int index) {
 }
 
 void SuzuriEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &keyEvent) {
-    if (keyEvent.isRelease()) {
+    auto *ic = keyEvent.inputContext();
+    auto *state = ic->propertyFor(&factory_);
+    const auto key = keyEvent.rawKey();
+    const auto rawSym = key.sym();
+
+    // Standalone Shift tap detection for Suzuri-internal actions
+    // (`ToggleSuzuriAndJp` is handled bidirectionally in `handleGlobalKeyEvent`)
+    const bool localShiftTap =
+        (*config_.shiftTapAction == SuzuriShiftTapAction::ToggleLatinMode ||
+         *config_.shiftTapAction == SuzuriShiftTapAction::ToggleInputStyle);
+    if (localShiftTap) {
+        if (keyEvent.isRelease()) {
+            if (state->shiftTapPending && rawSym == state->shiftTapSym) {
+                state->shiftTapPending = false;
+                state->shiftTapSym = FcitxKey_None;
+                handleShiftTapAction(ic);
+                keyEvent.filterAndAccept();
+            }
+            return;
+        }
+        if (isTrackedShiftSym(rawSym)) {
+            state->shiftTapPending = true;
+            state->shiftTapSym = rawSym;
+            return;
+        }
+        // Any other key cancels pending standalone Shift tap
+        state->shiftTapPending = false;
+        state->shiftTapSym = FcitxKey_None;
+    } else if (keyEvent.isRelease()) {
         return;
     }
-    const auto key = keyEvent.rawKey();
-    const uint32_t sym = static_cast<uint32_t>(key.sym());
+
+    const uint32_t sym = static_cast<uint32_t>(rawSym);
     if (key.isModifier()) {
         return;
     }
@@ -258,12 +443,11 @@ void SuzuriEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &ke
     const bool superKey = states.test(fcitx::KeyState::Super);
 
     std::string unicode;
-    uint32_t cp = fcitx::Key::keySymToUnicode(key.sym());
+    uint32_t cp = fcitx::Key::keySymToUnicode(rawSym);
     if (cp >= 0x20 && cp != 0x7F) {
         appendUtf8(unicode, cp);
     }
 
-    auto *ic = keyEvent.inputContext();
     ServerResponse resp;
     if (!client_.sendKey(sessionId(ic), sym, unicode, shift, ctrl, alt, superKey,
                          extractSurroundingLeft(ic), resp)) {
@@ -326,7 +510,9 @@ void SuzuriEngine::applyResponse(fcitx::InputContext *ic, const ServerResponse &
     if (!resp.candidates.empty()) {
         auto candList = std::make_unique<fcitx::CommonCandidateList>();
         candList->setPageSize(std::max(1, static_cast<int>(resp.candidates.size())));
-        candList->setLayoutHint(fcitx::CandidateLayoutHint::Vertical);
+        candList->setLayoutHint(*config_.candidateLayout == SuzuriCandidateLayout::Horizontal
+                                    ? fcitx::CandidateLayoutHint::Horizontal
+                                    : fcitx::CandidateLayoutHint::Vertical);
         std::vector<std::string> labels;
         labels.reserve(resp.candidates.size());
         for (int i = 0; i < static_cast<int>(resp.candidates.size()); ++i) {

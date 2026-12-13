@@ -14,12 +14,12 @@ use std::thread;
 use std::time::Instant;
 
 use suzuri_ime_core::{
-    HistoryStore, ImeConfig, ImeSession, InputStyle, PunctStyle, RomajiPreset, SelectKeys,
-    UserDictStore, default_custom_romaji_path, default_history_path, default_user_dict_path,
+    HistoryStore, ImeConfig, ImeSession, InputStyle, KeyMap, UserDictStore,
+    default_custom_romaji_path, default_history_path, default_keymap_path, default_user_dict_path,
 };
 use suzuri_skk::{EngineConfig, NeuralReranker, SkkDict, SuzuriSkkEngine};
 
-use crate::protocol::{Request, encode_error, encode_response, parse_request};
+use crate::protocol::{ConfigPatch, Request, encode_error, encode_response, parse_request};
 
 struct ServerState {
     engine: SuzuriSkkEngine,
@@ -27,6 +27,8 @@ struct ServerState {
     history_store: HistoryStore,
     custom_romaji_path: PathBuf,
     custom_romaji_rules: Vec<(String, String)>,
+    keymap_path: PathBuf,
+    keymap: KeyMap,
     default_config: ImeConfig,
     sessions: HashMap<u64, ImeSession>,
 }
@@ -35,6 +37,7 @@ impl ServerState {
     fn new_session(&self) -> ImeSession {
         let mut s = ImeSession::new(self.default_config.clone());
         s.romaji_rules.custom = self.custom_romaji_rules.clone();
+        s.keymap = self.keymap.clone();
         s
     }
 
@@ -46,45 +49,39 @@ impl ServerState {
         self.sessions.get_mut(&sid).unwrap()
     }
 
-    fn apply_config_to_session(
-        sess: &mut ImeSession,
-        style: Option<InputStyle>,
-        sticky_shift: Option<Option<char>>,
-        page_size: Option<usize>,
-        show_annotations: Option<bool>,
-        select_keys: Option<SelectKeys>,
-        punct_style: Option<PunctStyle>,
-        romaji_preset: Option<RomajiPreset>,
-        dynamic_completion: Option<bool>,
-        bilingual_shift: Option<bool>,
-    ) {
-        if let Some(st) = style {
+    fn apply_patch_to_config(cfg: &mut ImeConfig, p: &ConfigPatch) {
+        if let Some(v) = p.style { cfg.style = v; }
+        if let Some(v) = p.initial_mode { cfg.initial_mode = v; }
+        if let Some(v) = p.shift_action { cfg.shift_action = v; }
+        if let Some(v) = p.sticky_shift { cfg.sticky_shift = v; }
+        if let Some(v) = p.allow_implicit_okuri { cfg.allow_implicit_okuri = v; }
+        if let Some(v) = p.allow_explicit_okuri { cfg.allow_explicit_okuri = v; }
+        if let Some(v) = p.skk_auto_commit { cfg.skk_auto_commit = v; }
+        if let Some(v) = p.enter_sends_newline { cfg.enter_sends_newline = v; }
+        if let Some(v) = p.space_cycles_to_register { cfg.space_cycles_to_register = v; }
+        if let Some(v) = p.show_skk_markers { cfg.show_skk_markers = v; }
+        if let Some(v) = p.page_size { cfg.page_size = v.clamp(1, 9); }
+        if let Some(v) = p.show_annotations { cfg.show_annotations = v; }
+        if let Some(v) = p.select_keys { cfg.select_keys = v; }
+        if let Some(ref v) = p.custom_select_chars { cfg.custom_select_chars = v.clone(); }
+        if let Some(v) = p.punct_style { cfg.punct_style = v; }
+        if let Some(v) = p.enable_z_symbols { cfg.enable_z_symbols = v; }
+        if let Some(v) = p.romaji_preset { cfg.romaji_preset = v; }
+        if let Some(v) = p.dynamic_completion { cfg.enable_dynamic_completion = v; }
+        if let Some(v) = p.bilingual_shift { cfg.enable_bilingual_shift = v; }
+        if let Some(v) = p.bilingual_case_policy { cfg.bilingual_case_policy = v; }
+        if let Some(v) = p.include_fallback_english { cfg.include_fallback_english = v; }
+        if let Some(v) = p.enable_dynamic_date { cfg.enable_dynamic_date = v; }
+        if let Some(v) = p.enable_dynamic_numeric { cfg.enable_dynamic_numeric = v; }
+        if let Some(v) = p.enable_history_learning { cfg.enable_history_learning = v; }
+        if let Some(v) = p.reset_mode_on_focus_in { cfg.reset_mode_on_focus_in = v; }
+    }
+
+    fn apply_patch_to_session(sess: &mut ImeSession, p: &ConfigPatch) {
+        if let Some(st) = p.style {
             sess.set_style(st);
         }
-        if let Some(ss) = sticky_shift {
-            sess.config.sticky_shift = ss;
-        }
-        if let Some(ps) = page_size {
-            sess.config.page_size = ps.clamp(1, 9);
-        }
-        if let Some(sa) = show_annotations {
-            sess.config.show_annotations = sa;
-        }
-        if let Some(sk) = select_keys {
-            sess.config.select_keys = sk;
-        }
-        if let Some(ps) = punct_style {
-            sess.config.punct_style = ps;
-        }
-        if let Some(rp) = romaji_preset {
-            sess.config.romaji_preset = rp;
-        }
-        if let Some(dc) = dynamic_completion {
-            sess.config.enable_dynamic_completion = dc;
-        }
-        if let Some(bs) = bilingual_shift {
-            sess.config.enable_bilingual_shift = bs;
-        }
+        Self::apply_patch_to_config(&mut sess.config, p);
         sess.sync_romaji_rules();
     }
 
@@ -105,7 +102,9 @@ impl ServerState {
                 }
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 let resp = sess.handle_key(&mut self.engine, Some(&mut self.user_dict), &event);
-                if !resp.commit.is_empty() || resp.delete_surrounding_chars > 0 {
+                if sess.config.enable_history_learning
+                    && (!resp.commit.is_empty() || resp.delete_surrounding_chars > 0)
+                {
                     let _ = self.history_store.save(&self.engine.history);
                 }
                 encode_response(&resp, t0.elapsed().as_micros() as u64)
@@ -117,7 +116,7 @@ impl ServerState {
                 }
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 let resp = sess.select_candidate_on_page(&mut self.engine, index);
-                if !resp.commit.is_empty() {
+                if sess.config.enable_history_learning && !resp.commit.is_empty() {
                     let _ = self.history_store.save(&self.engine.history);
                 }
                 encode_response(&resp, t0.elapsed().as_micros() as u64)
@@ -144,74 +143,21 @@ impl ServerState {
                 self.sessions.remove(&sid);
                 "{\"ok\":true}".to_string()
             }
-            Request::Config {
-                sid,
-                style,
-                sticky_shift,
-                page_size,
-                show_annotations,
-                select_keys,
-                punct_style,
-                romaji_preset,
-                dynamic_completion,
-                bilingual_shift,
-            } => {
-                if let Some(st) = style {
-                    self.default_config.style = st;
+            Request::Config { sid, patch } => {
+                Self::apply_patch_to_config(&mut self.default_config, &patch);
+                if let Some(w) = patch.mru_weight {
+                    self.engine.config.w_mru = w.clamp(0.0, 2.0);
                 }
-                if let Some(ss) = sticky_shift {
-                    self.default_config.sticky_shift = ss;
-                }
-                if let Some(ps) = page_size {
-                    self.default_config.page_size = ps.clamp(1, 9);
-                }
-                if let Some(sa) = show_annotations {
-                    self.default_config.show_annotations = sa;
-                }
-                if let Some(sk) = select_keys {
-                    self.default_config.select_keys = sk;
-                }
-                if let Some(ps) = punct_style {
-                    self.default_config.punct_style = ps;
-                }
-                if let Some(rp) = romaji_preset {
-                    self.default_config.romaji_preset = rp;
-                }
-                if let Some(dc) = dynamic_completion {
-                    self.default_config.enable_dynamic_completion = dc;
-                }
-                if let Some(bs) = bilingual_shift {
-                    self.default_config.enable_bilingual_shift = bs;
+                if let Some(w) = patch.correction_weight {
+                    self.engine.config.w_correction = w.clamp(0.0, 6.0);
                 }
                 if let Some(target_sid) = sid {
                     let sess = self.session_mut(target_sid);
-                    Self::apply_config_to_session(
-                        sess,
-                        style,
-                        sticky_shift,
-                        page_size,
-                        show_annotations,
-                        select_keys,
-                        punct_style,
-                        romaji_preset,
-                        dynamic_completion,
-                        bilingual_shift,
-                    );
+                    Self::apply_patch_to_session(sess, &patch);
                     format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
                 } else {
                     for sess in self.sessions.values_mut() {
-                        Self::apply_config_to_session(
-                            sess,
-                            style,
-                            sticky_shift,
-                            page_size,
-                            show_annotations,
-                            select_keys,
-                            punct_style,
-                            romaji_preset,
-                            dynamic_completion,
-                            bilingual_shift,
-                        );
+                        Self::apply_patch_to_session(sess, &patch);
                     }
                     "{\"ok\":true}".to_string()
                 }
@@ -219,6 +165,11 @@ impl ServerState {
             Request::SetMode { sid, mode } => {
                 let sess = self.session_mut(sid);
                 sess.set_mode(mode);
+                format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
+            }
+            Request::ToggleLatin { sid } => {
+                let sess = self.session_mut(sid);
+                sess.toggle_latin_mode();
                 format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
             }
             Request::SetStyle { sid, style } => {
@@ -233,13 +184,17 @@ impl ServerState {
                 let mut tmp_rules = suzuri_ime_core::RomajiRules::default();
                 let n_romaji = tmp_rules.load_custom_tsv(&self.custom_romaji_path);
                 self.custom_romaji_rules = tmp_rules.custom;
+                let mut new_km = KeyMap::default();
+                let n_keys = new_km.load_tsv(&self.keymap_path);
+                self.keymap = new_km;
                 for sess in self.sessions.values_mut() {
                     sess.romaji_rules.custom = self.custom_romaji_rules.clone();
+                    sess.keymap = self.keymap.clone();
                 }
                 eprintln!(
-                    "[suzuri-server] Reloaded user dict & custom romaji ({n_romaji} rules)"
+                    "[suzuri-server] Reloaded user dict, custom romaji ({n_romaji}), keymap ({n_keys})"
                 );
-                format!("{{\"ok\":true,\"custom_romaji\":{n_romaji}}}")
+                format!("{{\"ok\":true,\"custom_romaji\":{n_romaji},\"keymap_rules\":{n_keys}}}")
             }
         }
     }
@@ -355,6 +310,7 @@ fn main() {
     let mut user_dict_path = default_user_dict_path();
     let mut history_path = default_history_path();
     let mut custom_romaji_path = default_custom_romaji_path();
+    let mut keymap_path = default_keymap_path();
     let mut default_style = InputStyle::SkkHybrid;
 
     let mut args = env::args().skip(1);
@@ -371,6 +327,9 @@ fn main() {
             "--history" => history_path = PathBuf::from(args.next().expect("--history needs path")),
             "--romaji-tsv" => {
                 custom_romaji_path = PathBuf::from(args.next().expect("--romaji-tsv needs path"))
+            }
+            "--keymap-tsv" => {
+                keymap_path = PathBuf::from(args.next().expect("--keymap-tsv needs path"))
             }
             "--style" => {
                 let v = args.next().expect("--style needs value");
@@ -499,6 +458,15 @@ fn main() {
         );
     }
 
+    let mut keymap = KeyMap::default();
+    let n_km = keymap.load_tsv(&keymap_path);
+    if n_km > 0 {
+        eprintln!(
+            "[suzuri-server] Loaded {} keymap overrides from {:?}",
+            n_km, keymap_path
+        );
+    }
+
     eprintln!(
         "[suzuri-server] Engine ready in {:.1} ms",
         t0.elapsed().as_secs_f64() * 1000.0
@@ -524,6 +492,8 @@ fn main() {
         history_store,
         custom_romaji_path,
         custom_romaji_rules: tmp_rules.custom,
+        keymap_path,
+        keymap,
         default_config: ImeConfig {
             style: default_style,
             ..Default::default()

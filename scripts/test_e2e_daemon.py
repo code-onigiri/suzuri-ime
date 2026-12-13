@@ -102,6 +102,7 @@ def main() -> None:
         sock_path = tmp_dir / "suzuri.sock"
         user_dict = tmp_dir / "user_dict.utf8.skk"
         history_file = tmp_dir / "history.tsv"
+        keymap_file = tmp_dir / "keymap.tsv"
 
         proc = subprocess.Popen(
             [
@@ -112,6 +113,8 @@ def main() -> None:
                 str(user_dict),
                 "--history",
                 str(history_file),
+                "--keymap-tsv",
+                str(keymap_file),
             ],
             cwd=str(root),
             stdout=subprocess.PIPE,
@@ -281,9 +284,40 @@ def main() -> None:
             cli.send_special(sid, KEY_RETURN)
             print(f"[OK] #1 F10 raw ASCII + Standard multi-bunsetsu ('{pre}') verified")
 
-            # 9. Reload dict RPC (#11)
+            # 9. Reload dict RPC (#11) + Custom KeyMap + Fine-grained Config + ToggleLatin
+            cli.call({"op": "set_style", "sid": sid, "style": "skk_hybrid"})
+            keymap_file.write_text(
+                "next_candidate\tSpace,Ctrl+n\nprev_candidate\tx,Ctrl+p\ncommit\tReturn,Ctrl+m\n",
+                encoding="utf-8",
+            )
             r_rel = cli.call({"op": "reload_dict"})
             assert r_rel["ok"], r_rel
+
+            cli.call(
+                {
+                    "op": "config",
+                    "sid": sid,
+                    "custom_select_chars": "1234",
+                    "enable_z_symbols": False,
+                }
+            )
+            for ch in "Toru":
+                cli.send_char(sid, ch)
+            rk = cli.send_special(sid, KEY_SPACE)
+            assert rk["candidates"][0]["label"] == "1", rk["candidates"][:2]
+            rk_n = cli.send_special(sid, ord("n"), ctrl=True, unicode="n")
+            assert rk_n["cand_cursor"] == 1, rk_n
+            rk_p = cli.send_special(sid, ord("p"), ctrl=True, unicode="p")
+            assert rk_p["cand_cursor"] == 0, rk_p
+            rk_c = cli.send_special(sid, ord("m"), ctrl=True, unicode="m")
+            assert rk_c["commit"], rk_c
+
+            # ToggleLatin RPC (Shift-tap あ ⇔ A)
+            r_tl1 = cli.call({"op": "toggle_latin", "sid": sid})
+            assert r_tl1["mode_label"] == "A", r_tl1
+            r_tl2 = cli.call({"op": "toggle_latin", "sid": sid})
+            assert r_tl2["mode_label"] == "あ", r_tl2
+            print("[OK] #13 Custom keymap.tsv live reload + custom_select_chars + toggle_latin RPC verified")
 
             cli.close()
             latencies_us.sort()

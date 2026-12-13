@@ -2,18 +2,21 @@
 
 pub mod bilingual;
 pub mod dynamic;
+pub mod keymap;
 pub mod romaji;
 pub mod segment;
 pub mod state;
 pub mod user_dict;
 
+pub use bilingual::BilingualCasePolicy;
+pub use keymap::{ALL_ACTIONS, Action, KeyChord, KeyMap, default_keymap_path};
 pub use romaji::{
     PunctStyle, RomajiBuffer, RomajiPreset, RomajiRules, ascii_to_fullwidth,
     default_custom_romaji_path, hira_to_halfwidth_kata, hira_to_kata, kata_to_hira,
 };
 pub use state::{
     CandidateView, ImeConfig, ImeResponse, ImeSession, InputMode, InputStyle, KeyEvent,
-    PreeditSpan, PreeditStyle, SelectKeys, keysym,
+    PreeditSpan, PreeditStyle, SelectKeys, ShiftAction, keysym,
 };
 pub use user_dict::{
     HistoryStore, UserDictStore, default_history_path, default_user_data_dir,
@@ -265,5 +268,60 @@ ai /AI/
         assert_eq!(r_a.commit, "Ａ");
         let r_j = sess.handle_key(&mut engine, None, &KeyEvent::ctrl_char('j'));
         assert_eq!(r_j.mode_label, "あ");
+    }
+
+    #[test]
+    fn fine_grained_settings_and_custom_keymap_rebinding() {
+        let mut engine = test_engine();
+        let mut cfg = ImeConfig::default();
+        cfg.shift_action = ShiftAction::DirectAscii;
+        cfg.enable_z_symbols = false;
+        cfg.custom_select_chars = "qwer".to_string();
+        let mut sess = ImeSession::new(cfg);
+
+        // Shift+A commits ASCII 'A' directly when ShiftAction::DirectAscii
+        let r_a = sess.handle_key(&mut engine, None, &KeyEvent::char_key('A'));
+        assert_eq!(r_a.commit, "A");
+        assert!(r_a.preedit.is_empty());
+
+        // `zh` does NOT emit `←` when enable_z_symbols is false
+        sess.handle_key(&mut engine, None, &KeyEvent::char_key('z'));
+        let r_zh = sess.handle_key(&mut engine, None, &KeyEvent::char_key('h'));
+        assert_ne!(r_zh.commit, "←");
+        sess.reset();
+
+        // ShiftAction::ToggleLatin toggles あ ⇔ A on Shift+letter
+        sess.config.shift_action = ShiftAction::ToggleLatin;
+        let r_tl = sess.handle_key(&mut engine, None, &KeyEvent::char_key('A'));
+        assert_eq!(r_tl.mode_label, "A");
+        sess.toggle_latin_mode();
+        assert_eq!(sess.mode, InputMode::Hiragana);
+
+        // Rebind Commit -> Ctrl+m, PrevCandidate -> Ctrl+p, StartConversion -> StickyShift
+        sess.config.shift_action = ShiftAction::StartConversion;
+        sess.keymap.set_str(Action::Commit, "Ctrl+m");
+        sess.keymap.set_str(Action::PrevCandidate, "Ctrl+p");
+        sess.keymap.set_str(Action::NextCandidate, "Ctrl+n");
+
+        // Type `▽とる` + Space -> custom select labels `q`, `w`, `e`, `r`
+        let mut keys: Vec<KeyEvent> = "Toru".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_conv) = type_keys(&mut sess, &mut engine, &keys);
+        assert_eq!(r_conv.candidates[0].label, "q");
+        assert_eq!(r_conv.candidates[1].label, "w");
+        // Ctrl+n moves to index 1, Ctrl+p moves back to index 0, Ctrl+m commits!
+        let r_next = sess.handle_key(&mut engine, None, &KeyEvent::ctrl_char('n'));
+        assert_eq!(r_next.cand_cursor, 1);
+        let r_prev = sess.handle_key(&mut engine, None, &KeyEvent::ctrl_char('p'));
+        assert_eq!(r_prev.cand_cursor, 0);
+        let r_cm = sess.handle_key(&mut engine, None, &KeyEvent::ctrl_char('m'));
+        assert!(!r_cm.commit.is_empty());
+
+        // Bilingual PreferLower policy
+        sess.config.bilingual_case_policy = BilingualCasePolicy::PreferLower;
+        let mut k_hi: Vec<KeyEvent> = "Hello".chars().map(KeyEvent::char_key).collect();
+        k_hi.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_lo) = type_keys(&mut sess, &mut engine, &k_hi);
+        assert_eq!(r_lo.candidates[0].surface, "hello");
     }
 }

@@ -339,18 +339,52 @@ bool SuzuriClient::sendReset(uint64_t sid) {
 }
 
 bool SuzuriClient::sendConfig(const ClientConfigPayload &cfg) {
+    auto bstr = [](bool b) { return b ? "true" : "false"; };
     std::ostringstream os;
     os << "{\"op\":\"config\",\"style\":\"" << jsonEscape(cfg.style)
+       << "\",\"initial_mode\":\"" << jsonEscape(cfg.initialMode)
+       << "\",\"shift_action\":\"" << jsonEscape(cfg.shiftAction)
        << "\",\"sticky_shift\":\"" << jsonEscape(cfg.stickyShift)
-       << "\",\"page_size\":" << cfg.pageSize
-       << ",\"show_annotations\":" << (cfg.showAnnotations ? "true" : "false")
+       << "\",\"allow_implicit_okuri\":" << bstr(cfg.allowImplicitOkuri)
+       << ",\"allow_explicit_okuri\":" << bstr(cfg.allowExplicitOkuri)
+       << ",\"skk_auto_commit\":" << bstr(cfg.skkAutoCommit)
+       << ",\"enter_sends_newline\":" << bstr(cfg.enterSendsNewline)
+       << ",\"space_cycles_to_register\":" << bstr(cfg.spaceCyclesToRegister)
+       << ",\"show_skk_markers\":" << bstr(cfg.showSkkMarkers)
+       << ",\"page_size\":" << cfg.pageSize
+       << ",\"show_annotations\":" << bstr(cfg.showAnnotations)
        << ",\"select_keys\":\"" << jsonEscape(cfg.selectKeys)
+       << "\",\"custom_select_chars\":\"" << jsonEscape(cfg.customSelectChars)
        << "\",\"punct_style\":\"" << jsonEscape(cfg.punctStyle)
-       << "\",\"romaji_preset\":\"" << jsonEscape(cfg.romajiPreset)
-       << "\",\"dynamic_completion\":" << (cfg.dynamicCompletion ? "true" : "false")
-       << ",\"bilingual_shift\":" << (cfg.bilingualShift ? "true" : "false") << "}";
+       << "\",\"enable_z_symbols\":" << bstr(cfg.enableZSymbols)
+       << ",\"romaji_preset\":\"" << jsonEscape(cfg.romajiPreset)
+       << "\",\"dynamic_completion\":" << bstr(cfg.dynamicCompletion)
+       << ",\"bilingual_shift\":" << bstr(cfg.bilingualShift)
+       << ",\"bilingual_case_policy\":\"" << jsonEscape(cfg.bilingualCasePolicy)
+       << "\",\"include_fallback_english\":" << bstr(cfg.includeFallbackEnglish)
+       << ",\"enable_dynamic_date\":" << bstr(cfg.enableDynamicDate)
+       << ",\"enable_dynamic_numeric\":" << bstr(cfg.enableDynamicNumeric)
+       << ",\"enable_history_learning\":" << bstr(cfg.enableHistoryLearning)
+       << ",\"reset_mode_on_focus_in\":" << bstr(cfg.resetModeOnFocusIn)
+       << ",\"mru_weight\":" << cfg.mruWeight
+       << ",\"correction_weight\":" << cfg.correctionWeight << "}";
     std::string reply;
     return roundTrip(os.str(), reply);
+}
+
+bool SuzuriClient::sendToggleLatin(uint64_t sid, std::string &modeLabelOut) {
+    std::ostringstream os;
+    os << "{\"op\":\"toggle_latin\",\"sid\":" << sid << "}";
+    std::string reply;
+    if (!roundTrip(os.str(), reply)) {
+        return false;
+    }
+    ServerResponse resp;
+    if (parseServerResponse(reply, resp) && resp.ok) {
+        modeLabelOut = resp.modeLabel;
+        return true;
+    }
+    return false;
 }
 
 bool SuzuriClient::sendSetStyle(uint64_t sid, const std::string &style,

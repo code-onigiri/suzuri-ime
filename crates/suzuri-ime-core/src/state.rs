@@ -13,8 +13,9 @@
 
 use suzuri_skk::{CandidateSource, ConvertRequest, RankedCandidate, SuzuriSkkEngine};
 
-use crate::bilingual::{generate_bilingual_english_candidates, is_romaji_broken};
+use crate::bilingual::{BilingualCasePolicy, generate_bilingual_english_candidates, is_romaji_broken};
 use crate::dynamic::{dynamic_date_candidates, dynamic_numeric_candidates};
+use crate::keymap::{Action, KeyMap};
 use crate::romaji::{
     PunctStyle, RomajiBuffer, RomajiPreset, RomajiRules, ascii_to_fullwidth, hira_to_halfwidth_kata,
     hira_to_kata,
@@ -71,35 +72,79 @@ pub enum SelectKeys {
     HomeRow,
 }
 
+/// Behavior when pressing `Shift + letter` in `SkkHybrid` Idle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShiftAction {
+    /// Start `▽` conversion (SKK standard + Meltype bilingual).
+    #[default]
+    StartConversion,
+    /// Commit uppercase ASCII letter directly (use StickyShift `;` to start `▽`).
+    DirectAscii,
+    /// Switch into Latin (`A`) mode and pass the uppercase letter through.
+    ToggleLatin,
+}
+
 const HOME_ROW_KEYS: [char; 7] = ['a', 's', 'd', 'f', 'j', 'k', 'l'];
 
 #[derive(Debug, Clone)]
 pub struct ImeConfig {
     pub style: InputStyle,
+    pub initial_mode: InputMode,
+    pub shift_action: ShiftAction,
     pub sticky_shift: Option<char>,
+    pub allow_implicit_okuri: bool,
+    pub allow_explicit_okuri: bool,
+    pub skk_auto_commit: bool,
+    pub enter_sends_newline: bool,
+    pub space_cycles_to_register: bool,
+    pub show_skk_markers: bool,
     pub page_size: usize,
     pub show_annotations: bool,
     pub select_keys: SelectKeys,
+    /// Optional custom candidate selection key sequence (e.g. "asdfghjkl", "12345qwert").
+    /// When non-empty, overrides `select_keys`.
+    pub custom_select_chars: String,
     pub punct_style: PunctStyle,
+    pub enable_z_symbols: bool,
     pub romaji_preset: RomajiPreset,
-    /// Opt-in (#6): prefix dynamic completion in Composing (`Tab` to complete).
     pub enable_dynamic_completion: bool,
-    /// Meltype-style seamless English/Japanese conversion inside Shift (`▽`) mode.
     pub enable_bilingual_shift: bool,
+    pub bilingual_case_policy: BilingualCasePolicy,
+    pub include_fallback_english: bool,
+    pub enable_dynamic_date: bool,
+    pub enable_dynamic_numeric: bool,
+    pub enable_history_learning: bool,
+    pub reset_mode_on_focus_in: bool,
 }
 
 impl Default for ImeConfig {
     fn default() -> Self {
         Self {
             style: InputStyle::SkkHybrid,
+            initial_mode: InputMode::Hiragana,
+            shift_action: ShiftAction::StartConversion,
             sticky_shift: Some(';'),
+            allow_implicit_okuri: true,
+            allow_explicit_okuri: true,
+            skk_auto_commit: true,
+            enter_sends_newline: false,
+            space_cycles_to_register: true,
+            show_skk_markers: true,
             page_size: 9,
             show_annotations: true,
             select_keys: SelectKeys::Digits,
+            custom_select_chars: String::new(),
             punct_style: PunctStyle::Jp,
+            enable_z_symbols: true,
             romaji_preset: RomajiPreset::Standard,
             enable_dynamic_completion: false,
             enable_bilingual_shift: true,
+            bilingual_case_policy: BilingualCasePolicy::PreserveTyped,
+            include_fallback_english: true,
+            enable_dynamic_date: true,
+            enable_dynamic_numeric: true,
+            enable_history_learning: true,
+            reset_mode_on_focus_in: false,
         }
     }
 }
@@ -248,6 +293,7 @@ pub struct ImeSession {
     pub config: ImeConfig,
     pub mode: InputMode,
     pub romaji_rules: RomajiRules,
+    pub keymap: KeyMap,
     phase: Phase,
     direct_romaji: RomajiBuffer,
     sticky_armed: bool,
@@ -263,10 +309,13 @@ impl ImeSession {
         let mut romaji_rules = RomajiRules::default();
         romaji_rules.preset = config.romaji_preset;
         romaji_rules.punct = config.punct_style;
+        romaji_rules.enable_z_symbols = config.enable_z_symbols;
+        let initial_mode = config.initial_mode;
         Self {
             config,
-            mode: InputMode::Hiragana,
+            mode: initial_mode,
             romaji_rules,
+            keymap: KeyMap::default(),
             phase: Phase::Idle,
             direct_romaji: RomajiBuffer::new(),
             sticky_armed: false,
@@ -280,6 +329,15 @@ impl ImeSession {
     pub fn sync_romaji_rules(&mut self) {
         self.romaji_rules.preset = self.config.romaji_preset;
         self.romaji_rules.punct = self.config.punct_style;
+        self.romaji_rules.enable_z_symbols = self.config.enable_z_symbols;
+    }
+
+    pub fn toggle_latin_mode(&mut self) {
+        self.reset();
+        self.mode = match self.mode {
+            InputMode::Latin | InputMode::FullwidthLatin => InputMode::Hiragana,
+            _ => InputMode::Latin,
+        };
     }
 
     pub fn set_style(&mut self, style: InputStyle) {
@@ -307,6 +365,10 @@ impl ImeSession {
     }
 
     pub fn focus_in(&mut self, surrounding_left: Option<&str>) {
+        if self.config.reset_mode_on_focus_in {
+            self.reset();
+            self.mode = self.config.initial_mode;
+        }
         if let Some(s) = surrounding_left {
             if !s.is_empty() {
                 self.rolling_left = tail_chars(s, 80);
@@ -362,6 +424,10 @@ impl ImeSession {
     }
 
     fn effective_page_size(&self) -> usize {
+        if !self.config.custom_select_chars.is_empty() {
+            let n = self.config.custom_select_chars.chars().count().clamp(1, 9);
+            return self.config.page_size.clamp(1, n);
+        }
         match self.config.select_keys {
             SelectKeys::Digits => self.config.page_size.clamp(1, 9),
             SelectKeys::HomeRow => self.config.page_size.clamp(1, HOME_ROW_KEYS.len()),
@@ -369,6 +435,11 @@ impl ImeSession {
     }
 
     fn label_for_index(&self, offset: usize) -> String {
+        if !self.config.custom_select_chars.is_empty() {
+            if let Some(c) = self.config.custom_select_chars.chars().nth(offset) {
+                return c.to_string();
+            }
+        }
         match self.config.select_keys {
             SelectKeys::Digits => format!("{}", offset + 1),
             SelectKeys::HomeRow => HOME_ROW_KEYS
@@ -380,6 +451,10 @@ impl ImeSession {
 
     fn parse_select_key(&self, ch: char) -> Option<usize> {
         let ps = self.effective_page_size();
+        if !self.config.custom_select_chars.is_empty() {
+            let idx = self.config.custom_select_chars.chars().position(|k| k == ch)?;
+            return if idx < ps { Some(idx) } else { None };
+        }
         let idx = match self.config.select_keys {
             SelectKeys::Digits => {
                 if ('1'..='9').contains(&ch) {
@@ -442,22 +517,26 @@ impl ImeSession {
             }
         }
 
-        if ev.alt || ev.super_key {
+        if ev.super_key {
             return self.build_response(false, String::new(), 0);
         }
 
-        // Global hotkey: Ctrl+Shift+M toggles SkkHybrid <-> Standard style
-        if ev.ctrl && ev.shift && matches!(ev.sym, 0x004d | 0x006d) && !self.is_nested {
+        // Global hotkey: toggle SkkHybrid <-> Standard style (KeyMap customizable!)
+        if self.keymap.matches(Action::ToggleStyle, ev) && !self.is_nested {
             self.toggle_style();
             return self.build_response(true, String::new(), 0);
         }
 
-        // Global Ctrl-j: return to Hiragana from Latin / FullwidthLatin
-        if ev.ctrl && matches!(ev.sym, 0x006a | 0x004a) {
+        // Global return to Hiragana from Latin / FullwidthLatin
+        if self.keymap.matches(Action::ToHiraganaMode, ev) {
             if matches!(self.mode, InputMode::Latin | InputMode::FullwidthLatin) {
                 self.mode = InputMode::Hiragana;
                 return self.build_response(true, String::new(), 0);
             }
+        }
+
+        if ev.alt && !self.matches_any_alt_binding(ev) {
+            return self.build_response(false, String::new(), 0);
         }
 
         // Latin mode passes everything through directly
@@ -507,12 +586,11 @@ impl ImeSession {
             return self.handle_registering(engine, user_dict, ev);
         }
 
-        // #4 Commit Undo / Re-conversion (`Ctrl+Backspace` or `Ctrl+/` when idle right after commit)
+        // #4 Commit Undo / Re-conversion (KeyMap customizable!)
         if !self.is_nested
             && matches!(self.phase, Phase::Idle)
             && self.direct_romaji.is_empty()
-            && ev.ctrl
-            && (ev.sym == keysym::BACKSPACE || ev.sym == 0x002f)
+            && self.keymap.matches(Action::UndoCommit, ev)
         {
             if let Some(last) = self.last_commit.take() {
                 if last.was_correction {
@@ -648,8 +726,10 @@ impl ImeSession {
             return self.build_response(false, String::new(), 0);
         }
 
-        // Sticky shift check (e.g. ';')
-        if self.config.sticky_shift == Some(ch) && !ev.shift {
+        // Sticky shift check (KeyMap customizable OR config.sticky_shift)
+        let is_sticky_key = self.keymap.matches(Action::StickyShift, ev)
+            || (self.config.sticky_shift == Some(ch) && !ev.shift);
+        if is_sticky_key {
             let flushed = self.direct_romaji.flush_for_convert();
             if self.sticky_armed {
                 self.sticky_armed = false;
@@ -666,60 +746,78 @@ impl ImeSession {
         }
 
         // SKK command keys when sticky is NOT armed and direct_romaji has no prefix conflict
-        if !self.sticky_armed {
-            match ch {
-                'L' if self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n" => {
-                    let flushed = self.direct_romaji.flush_for_convert();
-                    let out = self.apply_kana_mode(&flushed);
-                    self.append_rolling_left(&out);
-                    self.mode = InputMode::FullwidthLatin;
-                    return self.build_response(true, out, 0);
-                }
-                'q' if !ev.shift
-                    && (self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n") =>
-                {
-                    let flushed = self.direct_romaji.flush_for_convert();
-                    let out = self.apply_kana_mode(&flushed);
-                    self.append_rolling_left(&out);
-                    self.mode = match self.mode {
-                        InputMode::Hiragana => InputMode::Katakana,
-                        _ => InputMode::Hiragana,
-                    };
-                    return self.build_response(true, out, 0);
-                }
-                'l' if !ev.shift
-                    && (self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n") =>
-                {
-                    let flushed = self.direct_romaji.flush_for_convert();
-                    let out = self.apply_kana_mode(&flushed);
-                    self.append_rolling_left(&out);
-                    self.mode = InputMode::Latin;
-                    return self.build_response(true, out, 0);
-                }
-                '/' if !ev.shift
-                    && (self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n") =>
-                {
-                    let flushed = self.direct_romaji.flush_for_convert();
-                    let out = self.apply_kana_mode(&flushed);
-                    self.append_rolling_left(&out);
-                    self.phase = Phase::Composing {
-                        kana: String::new(),
-                        cursor_char: 0,
-                        romaji: RomajiBuffer::new(),
-                        raw_ascii: String::new(),
-                        explicit_camelcase: false,
-                        okuri_kana: None,
-                        okuri_romaji: RomajiBuffer::new(),
-                        abbrev: true,
-                        completion: None,
-                    };
-                    return self.build_response(true, out, 0);
-                }
-                _ => {}
+        let no_romaji_conflict =
+            self.direct_romaji.is_empty() || self.direct_romaji.pending() == "n";
+        if !self.sticky_armed && no_romaji_conflict {
+            if self.keymap.matches(Action::ModeFullwidthLatin, ev) {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let out = self.apply_kana_mode(&flushed);
+                self.append_rolling_left(&out);
+                self.mode = InputMode::FullwidthLatin;
+                return self.build_response(true, out, 0);
+            }
+            if self.keymap.matches(Action::ToggleKatakana, ev) {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let out = self.apply_kana_mode(&flushed);
+                self.append_rolling_left(&out);
+                self.mode = match self.mode {
+                    InputMode::Hiragana => InputMode::Katakana,
+                    _ => InputMode::Hiragana,
+                };
+                return self.build_response(true, out, 0);
+            }
+            if self.keymap.matches(Action::ModeLatin, ev) {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let out = self.apply_kana_mode(&flushed);
+                self.append_rolling_left(&out);
+                self.mode = InputMode::Latin;
+                return self.build_response(true, out, 0);
+            }
+            if self.keymap.matches(Action::StartAbbrev, ev) {
+                let flushed = self.direct_romaji.flush_for_convert();
+                let out = self.apply_kana_mode(&flushed);
+                self.append_rolling_left(&out);
+                self.phase = Phase::Composing {
+                    kana: String::new(),
+                    cursor_char: 0,
+                    romaji: RomajiBuffer::new(),
+                    raw_ascii: String::new(),
+                    explicit_camelcase: false,
+                    okuri_kana: None,
+                    okuri_romaji: RomajiBuffer::new(),
+                    abbrev: true,
+                    completion: None,
+                };
+                return self.build_response(true, out, 0);
             }
         }
 
-        // Shift + letter OR sticky_armed + letter/digit -> enter `▽` Composing!
+        // Shift + letter OR sticky_armed + letter/digit:
+        // Respect `config.shift_action` when triggered via Shift (not StickyShift `;`).
+        let is_shift_alpha = ch.is_ascii_uppercase() && ch.is_ascii_alphabetic() && !self.sticky_armed;
+        if is_shift_alpha {
+            match self.config.shift_action {
+                ShiftAction::DirectAscii => {
+                    let flushed = self.direct_romaji.flush_for_convert();
+                    let mut out = self.apply_kana_mode(&flushed);
+                    self.direct_romaji.clear();
+                    out.push(ch);
+                    self.append_rolling_left(&out);
+                    return self.build_response(true, out, 0);
+                }
+                ShiftAction::ToggleLatin => {
+                    let flushed = self.direct_romaji.flush_for_convert();
+                    let mut out = self.apply_kana_mode(&flushed);
+                    self.direct_romaji.clear();
+                    self.mode = InputMode::Latin;
+                    out.push(ch);
+                    self.append_rolling_left(&out);
+                    return self.build_response(true, out, 0);
+                }
+                ShiftAction::StartConversion => {}
+            }
+        }
+
         let start_henkan = (ch.is_ascii_uppercase() && ch.is_ascii_alphabetic())
             || (self.sticky_armed && (ch.is_ascii_alphabetic() || ch.is_ascii_digit()));
         if start_henkan {
@@ -789,24 +887,21 @@ impl ImeSession {
     }
 
     fn skk_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        // Cancel `▽` back to Idle
-        if ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067) {
+        // Cancel `▽` back to Idle (KeyMap customizable)
+        if self.keymap.matches(Action::Cancel, ev) {
             self.phase = Phase::Idle;
             self.sticky_armed = false;
             return self.build_response(true, String::new(), 0);
         }
 
-        // #1 Function keys F6-F10 in `▽` too!
-        if matches!(
-            ev.sym,
-            keysym::F6 | keysym::F7 | keysym::F8 | keysym::F9 | keysym::F10
-        ) {
-            let out = self.commit_composing_with_fn_key(ev.sym);
+        // #1 Function keys F6-F10 (KeyMap customizable!)
+        if let Some(fn_sym) = self.matched_fn_key(ev) {
+            let out = self.commit_composing_with_fn_key(fn_sym);
             return self.build_response(true, out, 0);
         }
 
-        // #6 Opt-in Dynamic Completion: Tab completes the suggested reading!
-        if ev.sym == keysym::TAB && self.config.enable_dynamic_completion {
+        // #6 Opt-in Dynamic Completion (KeyMap customizable!)
+        if self.config.enable_dynamic_completion && self.keymap.matches(Action::DynamicComplete, ev) {
             let mut completed = false;
             if let Phase::Composing {
                 kana,
@@ -834,8 +929,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // Enter or Ctrl-j commits raw reading without conversion
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
+        // Enter or Ctrl-j commits raw reading without conversion (KeyMap customizable)
+        if self.keymap.matches(Action::Commit, ev) {
             let commit = self.extract_and_clear_composing_for_raw_commit();
             self.append_rolling_left(&commit);
             return self.build_response(true, commit, 0);
@@ -852,8 +947,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // Space or Henkan triggers conversion!
-        if ev.sym == keysym::SPACE || ev.sym == keysym::HENKAN {
+        // Space or Henkan triggers conversion (KeyMap customizable)
+        if self.keymap.matches(Action::Convert, ev) {
             return self.skk_trigger_convert(engine, ev.surrounding_left.as_deref());
         }
 
@@ -882,8 +977,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // `q` in `▽` converts composing buffer directly to Katakana and commits (unless Meltype English word!)
-        if ch == 'q' && !ev.shift && !self.sticky_armed {
+        // `ToggleKatakana` (`q`) in `▽` converts composing buffer directly to Katakana and commits
+        if self.keymap.matches(Action::ToggleKatakana, ev) && !self.sticky_armed {
             let can_q = match &self.phase {
                 Phase::Composing {
                     kana,
@@ -910,7 +1005,9 @@ impl ImeSession {
         }
 
         // Sticky shift mid-word arms explicit SKK okuri
-        if self.config.sticky_shift == Some(ch) && !ev.shift {
+        if self.keymap.matches(Action::StickyShift, ev)
+            || (self.config.sticky_shift == Some(ch) && !ev.shift)
+        {
             self.sticky_armed = !self.sticky_armed;
             return self.build_response(true, String::new(), 0);
         }
@@ -944,8 +1041,10 @@ impl ImeSession {
                     || is_romaji_broken(kana, romaji.pending())
                     || kana.chars().any(|c| c.is_ascii());
 
-                if bilingual_on && !sticky_was_armed && stem_is_broken_or_ascii {
-                    // Meltype CamelCase English continuation (e.g. `TypeScript`, `GitHub`, `ChatGPT`)
+                if (bilingual_on && !sticky_was_armed && stem_is_broken_or_ascii)
+                    || !self.config.allow_explicit_okuri
+                {
+                    // Meltype CamelCase English continuation (or explicit okuri disabled)
                     *explicit_camelcase = true;
                     raw_ascii.push(ch);
                     let emitted = romaji.push_char_with(&rules, ch.to_ascii_lowercase());
@@ -1102,7 +1201,7 @@ impl ImeSession {
         let mut ranked: Vec<RankedCandidate> = Vec::new();
 
         // 1. Dynamic numeric conversion (#10: e.g. `2026ねん`, `300えん`)
-        if !abbrev && explicit_okuri.is_none() {
+        if self.config.enable_dynamic_numeric && !abbrev && explicit_okuri.is_none() {
             let num_cands = dynamic_numeric_candidates(engine, &left_ctx, &reading);
             ranked.extend(num_cands);
         }
@@ -1119,6 +1218,8 @@ impl ImeSession {
                 &raw_ascii,
                 romaji_broken,
                 explicit_camelcase,
+                self.config.bilingual_case_policy,
+                self.config.include_fallback_english,
             )
         } else {
             Vec::new()
@@ -1131,7 +1232,9 @@ impl ImeSession {
                 global_context: &[],
                 reading: &reading,
                 okuri: explicit_okuri.as_deref(),
-                allow_implicit_okuri: Some(explicit_okuri.is_none() && !abbrev),
+                allow_implicit_okuri: Some(
+                    self.config.allow_implicit_okuri && explicit_okuri.is_none() && !abbrev,
+                ),
             };
             engine.convert(&req)
         } else {
@@ -1148,8 +1251,6 @@ impl ImeSession {
         }
 
         // 4. Fuse Meltype English candidates into candidate pool.
-        // If Japanese produced ONLY KanaFallback (e.g. `Hello` -> `へっぉ` has no real Japanese word!),
-        // boost real English candidates cleanly above the fallback!
         for mut ec in en_cands {
             if !jp_has_real_word && ec.total_score > 0.0 {
                 ec.total_score += 3.5;
@@ -1160,7 +1261,7 @@ impl ImeSession {
         }
 
         // 5. Dynamic date/time candidates (#10: `きょう`, `あした`, `いま`, `にちじ`, etc.)
-        if !abbrev && explicit_okuri.is_none() {
+        if self.config.enable_dynamic_date && !abbrev && explicit_okuri.is_none() {
             for dc in dynamic_date_candidates(&reading) {
                 if !ranked.iter().any(|x| x.candidate.surface == dc.candidate.surface) {
                     ranked.push(dc);
@@ -1212,13 +1313,13 @@ impl ImeSession {
     ) -> ImeResponse {
         let page_size = self.effective_page_size();
 
-        // #7 `X` (Shift+X): purge current candidate from user dictionary!
-        if !ev.ctrl && ev.unicode == Some('X') {
+        // #7 Purge current candidate from user dictionary (KeyMap customizable, default `X`)
+        if self.keymap.matches(Action::PurgeWord, ev) {
             return self.purge_current_candidate(engine, user_dict);
         }
 
-        // Ctrl-r: jump straight to recursive user dictionary registration
-        if ev.ctrl && ev.sym == 0x0072 && !self.is_nested {
+        // Recursive user dictionary registration (KeyMap customizable, default `Ctrl-r`)
+        if self.keymap.matches(Action::RegisterWord, ev) && !self.is_nested {
             let reading = match &self.phase {
                 Phase::Converting { orig_reading, .. } => orig_reading.clone(),
                 _ => String::new(),
@@ -1229,28 +1330,23 @@ impl ImeSession {
             }
         }
 
-        // Cancel conversion back to `▽` composing
-        if ev.sym == keysym::ESCAPE
-            || (ev.ctrl && ev.sym == 0x0067)
-            || ev.sym == keysym::BACKSPACE
-        {
+        // Cancel conversion back to `▽` composing (KeyMap customizable + Backspace)
+        if self.keymap.matches(Action::Cancel, ev) || ev.sym == keysym::BACKSPACE {
             self.cancel_converting_to_composing();
             return self.build_response(true, String::new(), 0);
         }
 
-        // Commit on Enter or Ctrl-j
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
+        // Commit on Enter or Ctrl-j (KeyMap customizable)
+        if self.keymap.matches(Action::Commit, ev) {
             let commit = self.commit_converting(engine);
-            return self.build_response(true, commit, 0);
+            let handled = !(ev.sym == keysym::RETURN && self.config.enter_sends_newline);
+            return self.build_response(handled, commit, 0);
         }
 
-        // Next candidate: Space / Down / Tab / Henkan
-        if ev.sym == keysym::SPACE
-            || ev.sym == keysym::DOWN
-            || ev.sym == keysym::TAB
-            || ev.sym == keysym::HENKAN
-        {
+        // Next candidate (KeyMap customizable)
+        if self.keymap.matches(Action::NextCandidate, ev) {
             let mut enter_register = None;
+            let allow_reg = self.config.space_cycles_to_register && !self.is_nested;
             if let Phase::Converting {
                 segments,
                 active_seg,
@@ -1261,7 +1357,7 @@ impl ImeSession {
                 if let Some(seg) = segments.get_mut(*active_seg) {
                     if seg.selected + 1 < seg.candidates.len() {
                         seg.selected += 1;
-                    } else if !self.is_nested {
+                    } else if allow_reg {
                         enter_register = Some(orig_reading.clone());
                     } else {
                         seg.selected = 0;
@@ -1274,11 +1370,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // Previous candidate: Up / Shift-Tab / `x`
-        if ev.sym == keysym::UP
-            || ev.sym == keysym::ISO_LEFT_TAB
-            || (!ev.ctrl && !ev.shift && ev.unicode == Some('x'))
-        {
+        // Previous candidate (KeyMap customizable)
+        if self.keymap.matches(Action::PrevCandidate, ev) {
             let mut should_cancel = false;
             if let Phase::Converting {
                 segments,
@@ -1300,8 +1393,9 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // Page Down / Page Up
-        if ev.sym == keysym::PAGE_DOWN || ev.sym == keysym::PAGE_UP {
+        // Page Down / Page Up (KeyMap customizable)
+        if self.keymap.matches(Action::NextPage, ev) || self.keymap.matches(Action::PrevPage, ev) {
+            let next_p = self.keymap.matches(Action::NextPage, ev);
             if let Phase::Converting {
                 segments,
                 active_seg,
@@ -1309,7 +1403,7 @@ impl ImeSession {
             } = &mut self.phase
             {
                 if let Some(seg) = segments.get_mut(*active_seg) {
-                    if ev.sym == keysym::PAGE_DOWN {
+                    if next_p {
                         seg.selected =
                             (seg.selected + page_size).min(seg.candidates.len().saturating_sub(1));
                     } else {
@@ -1329,8 +1423,8 @@ impl ImeSession {
             }
         }
 
-        // SKK auto-commit on next printable key
-        if !ev.ctrl {
+        // SKK auto-commit on next printable key (configurable)
+        if !ev.ctrl && self.config.skk_auto_commit {
             if let Some(ch) = ev.unicode {
                 if !ch.is_control() {
                     let committed = self.commit_converting(engine);
@@ -1432,22 +1526,19 @@ impl ImeSession {
     }
 
     fn std_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
-        if ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067) {
+        if self.keymap.matches(Action::Cancel, ev) {
             self.phase = Phase::Idle;
             return self.build_response(true, String::new(), 0);
         }
 
-        // #1 Function keys F6-F10 with raw ASCII preservation (`rust` -> F10=`rust`, F9=`ｒｕｓｔ`, F8=`ﾙｽﾄ`)!
-        if matches!(
-            ev.sym,
-            keysym::F6 | keysym::F7 | keysym::F8 | keysym::F9 | keysym::F10
-        ) {
-            let out = self.commit_composing_with_fn_key(ev.sym);
+        // #1 Function keys F6-F10 (KeyMap customizable)
+        if let Some(fn_sym) = self.matched_fn_key(ev) {
+            let out = self.commit_composing_with_fn_key(fn_sym);
             return self.build_response(true, out, 0);
         }
 
-        // #6 Opt-in Dynamic Completion (`Tab`)
-        if ev.sym == keysym::TAB && self.config.enable_dynamic_completion {
+        // #6 Opt-in Dynamic Completion (KeyMap customizable)
+        if self.config.enable_dynamic_completion && self.keymap.matches(Action::DynamicComplete, ev) {
             let mut completed = false;
             if let Phase::Composing {
                 kana,
@@ -1475,8 +1566,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // Enter commits composing kana directly
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
+        // Enter commits composing kana directly (KeyMap customizable)
+        if self.keymap.matches(Action::Commit, ev) {
             let commit = self.extract_and_clear_composing_for_raw_commit();
             self.append_rolling_left(&commit);
             return self.build_response(true, commit, 0);
@@ -1489,8 +1580,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        // Space / Henkan -> Segment + Convert!
-        if ev.sym == keysym::SPACE || ev.sym == keysym::HENKAN {
+        // Space / Henkan -> Segment + Convert (KeyMap customizable)
+        if self.keymap.matches(Action::Convert, ev) {
             let (reading, raw_ascii) = match &mut self.phase {
                 Phase::Composing {
                     kana,
@@ -1597,17 +1688,21 @@ impl ImeSession {
         let mut running_left = base_left.to_string();
         for r in seg_readings {
             let mut cands = Vec::new();
-            for nc in dynamic_numeric_candidates(engine, &running_left, r) {
-                cands.push(nc);
+            if self.config.enable_dynamic_numeric {
+                for nc in dynamic_numeric_candidates(engine, &running_left, r) {
+                    cands.push(nc);
+                }
             }
             for sc in convert_segment(engine, &running_left, r) {
                 if !cands.iter().any(|x| x.candidate.surface == sc.candidate.surface) {
                     cands.push(sc);
                 }
             }
-            for dc in dynamic_date_candidates(r) {
-                if !cands.iter().any(|x| x.candidate.surface == dc.candidate.surface) {
-                    cands.push(dc);
+            if self.config.enable_dynamic_date {
+                for dc in dynamic_date_candidates(r) {
+                    if !cands.iter().any(|x| x.candidate.surface == dc.candidate.surface) {
+                        cands.push(dc);
+                    }
                 }
             }
             let top = cands.first().map(|c| c.candidate.surface.clone());
@@ -1666,13 +1761,13 @@ impl ImeSession {
     ) -> ImeResponse {
         let page_size = self.effective_page_size();
 
-        // #7 `X` (Shift+X): purge current candidate from user dict
-        if !ev.ctrl && ev.unicode == Some('X') {
+        // #7 Purge current candidate from user dict (KeyMap customizable)
+        if self.keymap.matches(Action::PurgeWord, ev) {
             return self.purge_current_candidate(engine, user_dict);
         }
 
-        // Ctrl-r: recursive user dictionary registration for active segment
-        if ev.ctrl && ev.sym == 0x0072 && !self.is_nested {
+        // Recursive user dictionary registration (KeyMap customizable)
+        if self.keymap.matches(Action::RegisterWord, ev) && !self.is_nested {
             let reading = match &self.phase {
                 Phase::Converting {
                     segments,
@@ -1691,35 +1786,38 @@ impl ImeSession {
         }
 
         // Cancel back to raw composing hiragana
-        if ev.sym == keysym::ESCAPE
-            || (ev.ctrl && ev.sym == 0x0067)
-            || ev.sym == keysym::BACKSPACE
-        {
+        if self.keymap.matches(Action::Cancel, ev) || ev.sym == keysym::BACKSPACE {
             self.cancel_converting_to_composing();
             return self.build_response(true, String::new(), 0);
         }
 
         // Commit all segments
-        if ev.sym == keysym::RETURN || (ev.ctrl && ev.sym == 0x006a) {
+        if self.keymap.matches(Action::Commit, ev) {
             let commit = self.commit_converting(engine);
-            return self.build_response(true, commit, 0);
+            let handled = !(ev.sym == keysym::RETURN && self.config.enter_sends_newline);
+            return self.build_response(handled, commit, 0);
         }
 
-        // Shift+Left / Shift+Right: shrink / grow active segment boundary by 1 char
-        if ev.shift && (ev.sym == keysym::LEFT || ev.sym == keysym::RIGHT) {
-            self.std_resize_active_segment(engine, ev.sym == keysym::RIGHT);
+        // Shrink / grow active segment boundary (KeyMap customizable)
+        if self.keymap.matches(Action::ShrinkSegment, ev)
+            || self.keymap.matches(Action::GrowSegment, ev)
+        {
+            self.std_resize_active_segment(engine, self.keymap.matches(Action::GrowSegment, ev));
             return self.build_response(true, String::new(), 0);
         }
 
-        // Left / Right: switch active segment
-        if !ev.shift && (ev.sym == keysym::LEFT || ev.sym == keysym::RIGHT) {
+        // Switch active segment (KeyMap customizable)
+        if self.keymap.matches(Action::PrevSegment, ev)
+            || self.keymap.matches(Action::NextSegment, ev)
+        {
+            let go_left = self.keymap.matches(Action::PrevSegment, ev);
             if let Phase::Converting {
                 segments,
                 active_seg,
                 ..
             } = &mut self.phase
             {
-                if ev.sym == keysym::LEFT {
+                if go_left {
                     *active_seg = active_seg.saturating_sub(1);
                 } else if *active_seg + 1 < segments.len() {
                     *active_seg += 1;
@@ -1729,11 +1827,7 @@ impl ImeSession {
         }
 
         // Next / Previous candidate for active segment (+ #5 real-time trailing re-rank!)
-        if ev.sym == keysym::SPACE
-            || ev.sym == keysym::DOWN
-            || ev.sym == keysym::TAB
-            || ev.sym == keysym::HENKAN
-        {
+        if self.keymap.matches(Action::NextCandidate, ev) {
             let mut changed = None;
             if let Phase::Converting {
                 segments,
@@ -1754,7 +1848,7 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        if ev.sym == keysym::UP || ev.sym == keysym::ISO_LEFT_TAB {
+        if self.keymap.matches(Action::PrevCandidate, ev) {
             let mut changed = None;
             if let Phase::Converting {
                 segments,
@@ -1779,7 +1873,8 @@ impl ImeSession {
             return self.build_response(true, String::new(), 0);
         }
 
-        if ev.sym == keysym::PAGE_DOWN || ev.sym == keysym::PAGE_UP {
+        if self.keymap.matches(Action::NextPage, ev) || self.keymap.matches(Action::PrevPage, ev) {
+            let next_p = self.keymap.matches(Action::NextPage, ev);
             let mut changed = None;
             if let Phase::Converting {
                 segments,
@@ -1788,7 +1883,7 @@ impl ImeSession {
             } = &mut self.phase
             {
                 if let Some(seg) = segments.get_mut(*active_seg) {
-                    if ev.sym == keysym::PAGE_DOWN {
+                    if next_p {
                         seg.selected =
                             (seg.selected + page_size).min(seg.candidates.len().saturating_sub(1));
                     } else {
@@ -1908,9 +2003,32 @@ impl ImeSession {
     // #7 Recursive Inline User Dictionary Registration & `X` Purge
     // -------------------------------------------------------------------------
 
+    fn matched_fn_key(&self, ev: &KeyEvent) -> Option<u32> {
+        if self.keymap.matches(Action::FnHiragana, ev) {
+            Some(keysym::F6)
+        } else if self.keymap.matches(Action::FnKatakana, ev) {
+            Some(keysym::F7)
+        } else if self.keymap.matches(Action::FnHalfwidthKata, ev) {
+            Some(keysym::F8)
+        } else if self.keymap.matches(Action::FnFullwidthAscii, ev) {
+            Some(keysym::F9)
+        } else if self.keymap.matches(Action::FnHalfwidthAscii, ev) {
+            Some(keysym::F10)
+        } else {
+            None
+        }
+    }
+
+    fn matches_any_alt_binding(&self, ev: &KeyEvent) -> bool {
+        crate::keymap::ALL_ACTIONS
+            .iter()
+            .any(|&a| self.keymap.matches(a, ev))
+    }
+
     fn enter_recursive_registration(&mut self, reading: String) {
         let mut nested = ImeSession::new(self.config.clone());
         nested.romaji_rules = self.romaji_rules.clone();
+        nested.keymap = self.keymap.clone();
         nested.is_nested = true;
         self.phase = Phase::Registering {
             reading,
@@ -2296,13 +2414,15 @@ impl ImeSession {
                 if seg.top_predicted.as_deref().is_some_and(|p| p != surf) {
                     any_correction = true;
                 }
-                engine.commit(
-                    &seg.reading,
-                    ok,
-                    &running_left,
-                    surf,
-                    seg.top_predicted.as_deref(),
-                );
+                if self.config.enable_history_learning {
+                    engine.commit(
+                        &seg.reading,
+                        ok,
+                        &running_left,
+                        surf,
+                        seg.top_predicted.as_deref(),
+                    );
+                }
                 committed.push_str(surf);
                 running_left.push_str(surf);
             }
@@ -2429,11 +2549,13 @@ impl ImeSession {
                 completion,
             } => {
                 let mut text = String::new();
-                if self.config.style == InputStyle::SkkHybrid {
+                if self.config.style == InputStyle::SkkHybrid && self.config.show_skk_markers {
                     text.push('▽');
                     if *abbrev {
                         text.push('/');
                     }
+                } else if *abbrev {
+                    text.push('/');
                 }
                 let show_bilingual_raw = self.config.style == InputStyle::SkkHybrid
                     && !*abbrev
@@ -2485,7 +2607,10 @@ impl ImeSession {
                         .get(seg.selected)
                         .map(|c| c.candidate.surface.as_str())
                         .unwrap_or(&seg.reading);
-                    let text = if i == 0 && self.config.style == InputStyle::SkkHybrid {
+                    let text = if i == 0
+                        && self.config.style == InputStyle::SkkHybrid
+                        && self.config.show_skk_markers
+                    {
                         format!("▼{surf}")
                     } else {
                         surf.to_string()
