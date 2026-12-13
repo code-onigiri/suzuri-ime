@@ -2,6 +2,7 @@
 
 > **超低遅延ニューラル文脈かな漢字変換エンジン `suzuri-skk` を搭載した、SKK 派生ハイブリッド／通常 IME 両対応の Fcitx5 日本語インプットメソッド**
 
+[![Homepage](https://img.shields.io/badge/Homepage-suzuri--ime-e04838.svg)](https://code-onigiri.github.io/suzuri-ime/)
 [![CI](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml/badge.svg)](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen.svg)](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
