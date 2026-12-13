@@ -184,19 +184,38 @@ ai /AI/
             ..Default::default()
         });
 
-        // `Shift+V` `s` must keep `▽vs` in preedit (NOT drop `v` -> `▽s`), and BS recovers `▽v` -> `▽ヴぁ`!
+        // `Shift+V` `s` preserves uppercase first letter `▽Vs` (NOT dropping `v` -> `▽s`),
+        // and `Space` offers `VS`, `Vs`, `vs`; BS recovers `▽v`!
         let r_v = sess.handle_key(&mut engine, None, &KeyEvent::char_key('V'));
         assert_eq!(r_v.preedit[0].text, "▽v");
         let r_vs = sess.handle_key(&mut engine, None, &KeyEvent::char_key('s'));
-        assert_eq!(r_vs.preedit[0].text, "▽vs");
+        assert_eq!(r_vs.preedit[0].text, "▽Vs");
         let r_vs_sp = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::SPACE));
         assert_eq!(r_vs_sp.candidates[0].surface, "VS");
+        assert!(r_vs_sp.candidates.iter().any(|c| c.surface == "vs"));
         sess.reset();
 
-        // Typing typo `▽ks` -> BS recovers `▽k` -> `a` becomes `▽か`!
+        // `Shift+H` `ello` + Space -> `Hello` #1, `hello` #2!
+        let mut k_hi: Vec<KeyEvent> = "Hello".chars().map(KeyEvent::char_key).collect();
+        k_hi.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_hi) = type_keys(&mut sess, &mut engine, &k_hi);
+        assert_eq!(r_hi.candidates[0].surface, "Hello");
+        assert_eq!(r_hi.candidates[1].surface, "hello");
+        sess.reset();
+
+        // Sticky shift `;hello` + Space -> `hello` #1, `Hello` #2!
+        let mut k_lo = vec![KeyEvent::char_key(';')];
+        k_lo.extend("hello".chars().map(KeyEvent::char_key));
+        k_lo.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_lo) = type_keys(&mut sess, &mut engine, &k_lo);
+        assert_eq!(r_lo.candidates[0].surface, "hello");
+        assert_eq!(r_lo.candidates[1].surface, "Hello");
+        sess.reset();
+
+        // Typing typo `▽Ks` -> BS recovers `▽k` -> `a` becomes `▽か`!
         sess.handle_key(&mut engine, None, &KeyEvent::char_key('K'));
         let r_ks = sess.handle_key(&mut engine, None, &KeyEvent::char_key('s'));
-        assert_eq!(r_ks.preedit[0].text, "▽ks");
+        assert_eq!(r_ks.preedit[0].text, "▽Ks");
         let r_k = sess.handle_key(&mut engine, None, &KeyEvent::special(keysym::BACKSPACE));
         assert_eq!(r_k.preedit[0].text, "▽k");
         let r_ka = sess.handle_key(&mut engine, None, &KeyEvent::char_key('a'));

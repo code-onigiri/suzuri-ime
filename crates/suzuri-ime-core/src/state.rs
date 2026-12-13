@@ -737,7 +737,8 @@ impl ImeSession {
             };
             let cursor_char = kana.chars().count();
             let mut raw_ascii = String::new();
-            raw_ascii.push(ch.to_ascii_lowercase());
+            // Preserve exact typed casing (Shift+H -> 'H', StickyShift ; + h -> 'h', ; + Shift+H -> 'H')
+            raw_ascii.push(ch);
             self.phase = Phase::Composing {
                 kana,
                 cursor_char,
@@ -1123,8 +1124,8 @@ impl ImeSession {
             Vec::new()
         };
 
-        // 3. Normal Japanese conversion via `suzuri-skk` (skip broken romaji fallback clutter when English matched!)
-        if !romaji_broken || en_cands.is_empty() {
+        // 3. Normal Japanese conversion via `suzuri-skk`
+        let jp_cands = if !romaji_broken || en_cands.is_empty() {
             let req = ConvertRequest {
                 left_context: &left_ctx,
                 global_context: &[],
@@ -1132,16 +1133,27 @@ impl ImeSession {
                 okuri: explicit_okuri.as_deref(),
                 allow_implicit_okuri: Some(explicit_okuri.is_none() && !abbrev),
             };
-            let jp = engine.convert(&req);
-            for c in jp {
-                if !ranked.iter().any(|x| x.candidate.surface == c.candidate.surface) {
-                    ranked.push(c);
-                }
+            engine.convert(&req)
+        } else {
+            Vec::new()
+        };
+        let jp_has_real_word = jp_cands
+            .iter()
+            .any(|c| c.candidate.source != CandidateSource::Fallback);
+
+        for c in jp_cands {
+            if !ranked.iter().any(|x| x.candidate.surface == c.candidate.surface) {
+                ranked.push(c);
             }
         }
 
-        // 4. Fuse Meltype English candidates into candidate pool
-        for ec in en_cands {
+        // 4. Fuse Meltype English candidates into candidate pool.
+        // If Japanese produced ONLY KanaFallback (e.g. `Hello` -> `へっぉ` has no real Japanese word!),
+        // boost real English candidates cleanly above the fallback!
+        for mut ec in en_cands {
+            if !jp_has_real_word && ec.total_score > 0.0 {
+                ec.total_score += 3.5;
+            }
             if !ranked.iter().any(|x| x.candidate.surface == ec.candidate.surface) {
                 ranked.push(ec);
             }

@@ -48,6 +48,12 @@ pub fn generate_bilingual_english_candidates(
     }
 
     let lower = raw_ascii.to_ascii_lowercase();
+    let title_str = capitalize_first(&lower);
+    let upper_str = lower.to_ascii_uppercase();
+    let started_upper = raw_ascii
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase());
     let mut forms: Vec<(String, &'static str, f32)> = Vec::new();
 
     // 1. Canonical tech / brand casing (sorted binary search)
@@ -56,51 +62,65 @@ pub fn generate_bilingual_english_candidates(
         .ok();
     if let Some(idx) = has_canonical {
         let canon = CANONICAL_TECH[idx].1;
-        forms.push((canon.to_string(), "[英/技術]", 3.8));
+        forms.push((canon.to_string(), "[英/技術]", 3.9));
     }
 
     // 2. SKK dictionary ASCII / abbrev entries (e.g. `rust`, `ai`, `nisa`, `github`, `nixos`)
     let abbrev_cands = engine.dict.generate_candidates(&lower, None, false, 8);
+    let mut had_abbrev_hit = false;
     for c in abbrev_cands {
         if c.source != CandidateSource::Fallback
             && c.surface.chars().any(|ch| ch.is_ascii_alphabetic())
-            && !forms.iter().any(|(s, _, _)| s == &c.surface)
         {
-            let prior = 2.6 + 0.8 * c.dict_prior;
-            forms.push((c.surface, "[英/辞書]", prior));
+            had_abbrev_hit = true;
+            if !forms.iter().any(|(s, _, _)| s == &c.surface) {
+                let prior = 2.6 + 0.8 * c.dict_prior;
+                forms.push((c.surface, "[英/辞書]", prior));
+            }
         }
     }
 
-    // 3. Built-in common English word list (exact lowercase match)
-    let is_common_en = COMMON_ENGLISH
-        .binary_search(&lower.as_str())
-        .is_ok();
+    // 3. Built-in common English word list (exact lowercase match):
+    // Always offer BOTH Capitalized (`Hello`) and lowercase (`hello`),
+    // putting the user's typed initial case slightly ahead!
+    let is_common_en = COMMON_ENGLISH.binary_search(&lower.as_str()).is_ok();
     if is_common_en {
-        if !forms.iter().any(|(s, _, _)| s == &lower) {
-            forms.push((lower.clone(), "[英語]", 2.3));
+        let (first_form, second_form) = if started_upper {
+            (title_str.clone(), lower.clone())
+        } else {
+            (lower.clone(), title_str.clone())
+        };
+        if !forms.iter().any(|(s, _, _)| s == &first_form) {
+            forms.push((first_form, "[英語]", 2.6));
         }
-        let titled = capitalize_first(&lower);
-        if !forms.iter().any(|(s, _, _)| s == &titled) {
-            forms.push((titled, "[英語]", 1.6));
+        if !forms.iter().any(|(s, _, _)| s == &second_form) {
+            forms.push((second_form, "[英語]", 2.2));
         }
     }
 
-    // 4. Explicit CamelCase / user-cased form (e.g. `MyStruct` from Shift+M y Shift+S truct)
+    // 4. Explicit CamelCase / user-cased form (e.g. `MyStruct`, `VS`, `TypeScript`)
     if explicit_camelcase {
+        let exact = raw_ascii.to_string();
+        if !forms.iter().any(|(s, _, _)| s == &exact) {
+            forms.push((
+                exact,
+                "[英字]",
+                if has_canonical.is_some() { 2.7 } else { 4.2 },
+            ));
+        }
         let pascal = capitalize_first(raw_ascii);
         if !forms.iter().any(|(s, _, _)| s == &pascal) {
-            forms.push((pascal, "[英字]", if has_canonical.is_some() { 2.6 } else { 3.8 }));
-        }
-        if !forms.iter().any(|(s, _, _)| s == raw_ascii) {
-            forms.push((raw_ascii.to_string(), "[英字]", if has_canonical.is_some() { 2.4 } else { 3.4 }));
+            forms.push((
+                pascal,
+                "[英字]",
+                if has_canonical.is_some() { 2.5 } else { 3.8 },
+            ));
         }
     }
 
-    // 5. Corpus unigram check in `ngram_v7.szng` (catches thousands of English/tech words automatically!)
+    // 5. Corpus unigram check in `ngram_v7.szng`
     let lower_uni = engine.dict.freq.exact_unigram(&lower);
-    let title_str = capitalize_first(&lower);
     let title_uni = engine.dict.freq.exact_unigram(&title_str);
-    let upper_str = lower.to_ascii_uppercase();
     let upper_uni = if lower.len() <= 6 {
         engine.dict.freq.exact_unigram(&upper_str)
     } else {
@@ -108,24 +128,59 @@ pub fn generate_bilingual_english_candidates(
     };
 
     if upper_uni > 0.12 && !forms.iter().any(|(s, _, _)| s == &upper_str) {
-        forms.push((upper_str, "[英略語]", 2.5 + 2.0 * upper_uni));
+        forms.push((upper_str.clone(), "[英略語]", 2.5 + 2.0 * upper_uni));
     }
     if title_uni > 0.12 && !forms.iter().any(|(s, _, _)| s == &title_str) {
-        forms.push((title_str.clone(), "[英語]", 2.2 + 2.0 * title_uni));
+        forms.push((
+            title_str.clone(),
+            "[英語]",
+            (if started_upper { 2.4 } else { 2.0 }) + 2.0 * title_uni,
+        ));
     }
     if lower_uni > 0.12 && !forms.iter().any(|(s, _, _)| s == &lower) {
-        forms.push((lower.clone(), "[英語]", 2.2 + 2.0 * lower_uni));
+        forms.push((
+            lower.clone(),
+            "[英語]",
+            (if started_upper { 2.0 } else { 2.4 }) + 2.0 * lower_uni,
+        ));
     }
 
-    // 6. If romaji was broken (impossible Japanese like `google`, `rust`, `docker`, `asdf`),
-    // always offer raw/lower/Capitalized English even if not in any dictionary!
-    if romaji_broken {
-        if !forms.iter().any(|(s, _, _)| s == &lower) {
-            forms.push((lower.clone(), "[英字]", 1.8));
+    // 6. Always ensure Capitalized & lowercase forms are present when romaji is broken OR
+    // any English source matched, AND also append low-priority fallback English forms for
+    // arbitrary identifiers (e.g. `Shift+S` `uzuri` -> `Suzuri` / `suzuri` after Japanese kanji)!
+    let is_known_en = has_canonical.is_some()
+        || had_abbrev_hit
+        || is_common_en
+        || explicit_camelcase
+        || lower_uni > 0.12
+        || title_uni > 0.12
+        || upper_uni > 0.12;
+
+    if romaji_broken || is_known_en {
+        let (p1, p2) = if started_upper {
+            (title_str.clone(), lower.clone())
+        } else {
+            (lower.clone(), title_str.clone())
+        };
+        if !forms.iter().any(|(s, _, _)| s == &p1) {
+            forms.push((p1, "[英字]", 1.9));
         }
-        if !forms.iter().any(|(s, _, _)| s == &title_str) {
-            forms.push((title_str, "[英字]", 1.4));
+        if !forms.iter().any(|(s, _, _)| s == &p2) {
+            forms.push((p2, "[英字]", 1.5));
         }
+        if lower.len() <= 4 && !forms.iter().any(|(s, _, _)| s == &upper_str) {
+            forms.push((upper_str, "[英大文字]", 1.2));
+        }
+    } else if lower.len() >= 3 {
+        // Low-priority English candidates appended behind Japanese kanji so users can still
+        // select `Suzuri` / `suzuri` without leaving `▽` conversion, while never disrupting Japanese Top-3!
+        let (p1, p2) = if started_upper {
+            (title_str, lower.clone())
+        } else {
+            (lower.clone(), title_str)
+        };
+        forms.push((p1, "[英字]", -4.5));
+        forms.push((p2, "[英字]", -4.8));
     }
 
     if forms.is_empty() {

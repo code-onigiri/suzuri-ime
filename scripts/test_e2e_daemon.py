@@ -160,13 +160,15 @@ def main() -> None:
             cli.send_special(sid, KEY_ESCAPE)
             print("[OK] #4 Commit Undo + #9 History persistence verified")
 
-            # 3. Meltype-style Bilingual Shift mode!
+            # 3. Meltype-style Bilingual Shift mode (including initial uppercase & lowercase)!
             for raw, expected in [
                 ("Google", "Google"),
                 ("Rust", "Rust"),
                 ("TypeScript", "TypeScript"),
                 ("Github", "GitHub"),
                 ("Nixos", "NixOS"),
+                ("Hello", "Hello"),
+                ("Vs", "VS"),
             ]:
                 cli.call({"op": "focus_in", "sid": sid, "surrounding": "今日は"})
                 for ch in raw:
@@ -176,6 +178,16 @@ def main() -> None:
                 assert top[0] == expected, f"{raw}: expected {expected}, got {top[:5]}"
                 cli.send_special(sid, KEY_RETURN)
                 print(f"[OK] Meltype Shift ▽{raw} -> {top[0]} (top3={top[:3]}, {rb['latency_us']} us)")
+
+            # StickyShift lowercase `;hello` -> `hello` #1, `Hello` #2!
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": "今日は"})
+            for ch in ";hello":
+                timed(cli.send_char, sid, ch)
+            r_lo = timed(cli.send_special, sid, KEY_SPACE)
+            lo_top = [c["surface"] for c in r_lo["candidates"]]
+            assert lo_top[0] == "hello" and "Hello" in lo_top[:3], lo_top[:5]
+            cli.send_special(sid, KEY_RETURN)
+            print(f"[OK] StickyShift ;hello -> {lo_top[:3]} ({r_lo['latency_us']} us)")
 
             # 4. Dynamic Date & Numeric (#10)
             cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
