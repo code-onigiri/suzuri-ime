@@ -1,9 +1,8 @@
 /target
 /result
 /result-*
-/.nix-server
-/.nix-fcitx5
-/.nix-settings
+/.nix-*
 /fcitx5-suzuri/build
+/suzuri-settings/build
 *.sock
 *.skk.tmp
