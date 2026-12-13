@@ -9,6 +9,7 @@
 #include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
 #include <fcitx/userinterfacemanager.h>
+#include <unistd.h>
 
 namespace suzuri {
 
@@ -117,6 +118,20 @@ void SuzuriEngine::initMenuActions() {
     });
     addMenuItem("suzuri-reload", "ユーザー辞書・ローマ字設定を再読み込み",
                 [this](fcitx::InputContext *) { client_.sendReloadDict(); });
+    addMenuItem("suzuri-open-settings", "設定画面を開く (suzuri-settings)",
+                [](fcitx::InputContext *) {
+                    pid_t pid = ::fork();
+                    if (pid == 0) {
+                        ::setsid();
+                        pid_t pid2 = ::fork();
+                        if (pid2 == 0) {
+                            ::execlp("suzuri-settings", "suzuri-settings",
+                                     static_cast<char *>(nullptr));
+                            ::_exit(127);
+                        }
+                        ::_exit(0);
+                    }
+                });
 }
 
 uint64_t SuzuriEngine::sessionId(fcitx::InputContext *ic) {

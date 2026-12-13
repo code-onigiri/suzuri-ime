@@ -36,6 +36,18 @@ in
       description = "The fcitx5-suzuri addon package.";
     };
 
+    settingsPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgsForSystem.suzuri-settings;
+      description = "The Qt6 suzuri-settings GUI application package.";
+    };
+
+    enableSettings = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Install suzuri-settings GUI alongside suzuri-server.";
+    };
+
     dataPackage = lib.mkOption {
       type = lib.types.package;
       default = pkgsForSystem.suzuri-data;
@@ -68,7 +80,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ wrappedServer ];
+    environment.systemPackages = [
+      wrappedServer
+    ] ++ lib.optional cfg.enableSettings cfg.settingsPackage;
 
     i18n.inputMethod.fcitx5.addons = lib.mkIf cfg.enableFcitx5Addon [
       cfg.addonPackage

@@ -75,6 +75,29 @@
             };
           };
 
+          suzuri-settings = pkgs.stdenv.mkDerivation {
+            pname = "suzuri-settings";
+            version = "0.1.0";
+            src = ./suzuri-settings;
+
+            nativeBuildInputs = [
+              pkgs.cmake
+              pkgs.pkg-config
+              pkgs.qt6.wrapQtAppsHook
+            ];
+
+            buildInputs = [
+              pkgs.qt6.qtbase
+              pkgs.qt6.qtwayland
+            ];
+
+            meta = with pkgs.lib; {
+              description = "Qt6 settings & user dictionary GUI for suzuri-ime";
+              platforms = platforms.linux;
+              mainProgram = "suzuri-settings";
+            };
+          };
+
           suzuri-data = pkgs.stdenvNoCC.mkDerivation {
             pname = "suzuri-data";
             version = "0.1.0";

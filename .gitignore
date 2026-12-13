@@ -3,6 +3,7 @@
 /result-*
 /.nix-server
 /.nix-fcitx5
+/.nix-settings
 /fcitx5-suzuri/build
 *.sock
 *.skk.tmp

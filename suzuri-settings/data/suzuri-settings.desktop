@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Suzuri Settings
+Name[ja]=Suzuri IME 設定
+Comment=Configure suzuri-ime input style, user dictionary, custom romaji, and history
+Comment[ja]=suzuri-ime の入力設定・ユーザー辞書・カスタムローマ字・学習履歴を管理します
+Exec=suzuri-settings
+Icon=fcitx-skk
+Terminal=false
+Categories=Settings;System;Utility;
+Keywords=ime;japanese;skk;fcitx5;suzuri;
