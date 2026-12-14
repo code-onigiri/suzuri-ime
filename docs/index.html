@@ -362,7 +362,7 @@
       <div class="actions">
         <a class="btn primary" href="#install">導入方法</a>
         <a class="btn" href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0" target="_blank" rel="noopener">リリース v1.1.0</a>
+        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.2.0" target="_blank" rel="noopener">リリース v1.2.0</a>
       </div>
       <div class="specs">
         <div>
@@ -389,7 +389,7 @@
       <ul class="clean">
         <li><strong>SKK 派生ハイブリッド＋口語・後付け変換</strong>　送り仮名を含めた一括変換に加え、「とめっちゃた」→「止めちゃった」の口語・促音タイポ救済、末尾助詞ストリップ（<code>▽しゃしんを</code>→<code>写真を</code>）、Shift 押し忘れを救う後付け変換（<code>Ctrl+Shift+Space</code>）に対応します。</li>
         <li><strong>日英シームレス変換と和英変換</strong>　<code>▽</code> モードで同じモデルが日英候補を統一評価し、英単語のタイポ補正や Tab 補完に対応。さらに <code>▽てくのろじー</code> の英語自動候補や <code>Ctrl+e</code> での意味和英変換（<code>▽ぎじゅつ</code>→<code>technology</code>）を備えます。</li>
-        <li><strong>現代語・サブカル・ゲーム文脈対応</strong>　181.7 万語の辞書と 588 万件の文脈共起により、ゲーム用語や難読固有名詞、慣用読み（<code>ふいんき</code>→<code>雰囲気</code> 等）を文脈に応じて選び分けます。</li>
+        <li><strong>現代語・サブカル・ゲーム・絵文字・顔文字</strong>　181.7 万語の辞書と 588 万件の文脈共起でゲーム用語や難読語・慣用読みを変換。Unicode CLDR＋厳選顔文字 7,674 キーも収録し、通常変換・<code>/fire</code> 等の英語コード・専用ピッカー（<code>Ctrl+Shift+E</code>）から入力できます。</li>
         <li><strong>キーや辞書を設定する</strong>　Qt6 の設定画面 <code>suzuri-settings</code> から、Shift 単押しでの切り替え、全アクションのキー割り当て、ユーザー辞書、ローマ字入力規則を変更できます。</li>
       </ul>
     </section>
@@ -448,6 +448,12 @@
               <td>モンハンで使う / FF14 の固定で</td>
               <td><code>▽たち</code> / <code>▽れいしき</code></td>
               <td><strong>太刀</strong> / <strong>零式</strong></td>
+            </tr>
+            <tr>
+              <td>絵文字・顔文字</td>
+              <td>（任意）</td>
+              <td><code>▽えがお</code>+<code>Ctrl+Shift+E</code> / <code>/fire</code></td>
+              <td><strong>😊 (´∀｀)</strong> / <strong>🔥</strong></td>
             </tr>
             <tr>
               <td>難読・固有名詞</td>
@@ -573,7 +579,7 @@
 
     <section id="install">
       <h2>導入方法</h2>
-      <p class="summary">以下の手順では、最新版のソースと v1.1.0 の辞書・モデルを使います。IME を使うだけなら、学習・評価用の <code>suzuri-skk</code> リポジトリを別途取得する必要はありません。</p>
+      <p class="summary">以下の手順では、最新版のソースと v1.2.0 の辞書・モデルを使います。IME を使うだけなら、学習・評価用の <code>suzuri-skk</code> リポジトリを別途取得する必要はありません。</p>
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="nixos" type="button">NixOS Flake</button>
         <button class="tab" data-tab="linux" type="button">非 NixOS Linux</button>
@@ -588,7 +594,7 @@ inputs.suzuri-ime = {
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
-# configuration.nix（辞書・モデル v1.1.0 は自動取得されます）
+# configuration.nix（辞書・モデル v1.2.0 は自動取得されます）
 { inputs, ... }: {
   imports = [ inputs.suzuri-ime.nixosModules.suzuri ];
 
@@ -612,7 +618,7 @@ inputs.suzuri-ime = {
           <button class="copy" data-copy="c-linux" type="button">Copy</button>
           <pre id="c-linux"># 1. 辞書・モデル（約 161 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
-curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.1.0/suzuri-data-v1.1.0.tar.zst \
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.2.0/suzuri-data-v1.2.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
 # 2. デーモン・Fcitx5 アドオン・Qt6 設定 GUI をビルド
@@ -645,7 +651,7 @@ cmake --build suzuri-settings/build -j &amp;&amp; sudo cmake --install suzuri-se
       <div class="foot-links">
         <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">suzuri-ime</a>
         <a href="https://github.com/code-onigiri/suzuri-skk" target="_blank" rel="noopener">suzuri-skk</a>
-        <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.2.0" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/code-onigiri/AJIMEE-SKK" target="_blank" rel="noopener">AJIMEE-SKK</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>

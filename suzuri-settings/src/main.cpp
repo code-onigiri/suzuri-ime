@@ -151,6 +151,7 @@ constexpr ActionMeta kActions[] = {
     {"undo_commit", "直前の確定を取り消し＆再変換", "Ctrl+Backspace,Ctrl+/"},
     {"retro_convert", "Shift 押し忘れの後付け変換（直前のひらがなを変換）", "Ctrl+Shift+Space"},
     {"ja_to_en_convert", "日本語の読み → 英語へ変換（和英変換）", "Ctrl+e"},
+    {"emoji_convert", "絵文字・顔文字ピッカーへ切替（日本語/英語コード対応）", "Ctrl+Shift+E"},
     {"register_word", "再帰ユーザー辞書登録を開始", "Ctrl+r"},
     {"purge_word", "ユーザー辞書から候補を削除", "X"},
     {"dynamic_complete", "動的補完を実行 (オプトイン)", "Tab"},
@@ -553,6 +554,10 @@ private:
         dynNumCheck_->setChecked(true);
         dForm->addRow("", dynNumCheck_);
 
+        emojiCheck_ = new QCheckBox("絵文字・顔文字を通常変換候補にも表示する（▽ねこ / ▽かおもじ / /fire 等）", dynBox);
+        emojiCheck_->setChecked(true);
+        dForm->addRow("", emojiCheck_);
+
         dynCompCheck_ = new QCheckBox("【オプトイン】前方一致の動的補完（Tab キーで長い読みを自動補完）", dynBox);
         dynCompCheck_->setChecked(false);
         dForm->addRow("", dynCompCheck_);
@@ -950,6 +955,7 @@ private:
         fallbackEnCheck_->setChecked(true);
         dynDateCheck_->setChecked(true);
         dynNumCheck_->setChecked(true);
+        emojiCheck_->setChecked(true);
         dynCompCheck_->setChecked(false);
         zSymbolsCheck_->setChecked(true);
         setComboByData(punctCombo_, "Jp");
@@ -992,6 +998,7 @@ private:
         fallbackEnCheck_->setChecked(getBool("IncludeFallbackEnglish", true));
         dynDateCheck_->setChecked(getBool("EnableDynamicDate", true));
         dynNumCheck_->setChecked(getBool("EnableDynamicNumeric", true));
+        emojiCheck_->setChecked(getBool("EnableEmojiCandidates", true));
         dynCompCheck_->setChecked(getBool("EnableDynamicCompletion", false));
         zSymbolsCheck_->setChecked(getBool("EnableZSymbols", true));
         if (kv.contains("PunctStyle")) setComboByData(punctCombo_, kv["PunctStyle"]);
@@ -1042,6 +1049,7 @@ private:
             {"IncludeFallbackEnglish", boolIni(fallbackEnCheck_->isChecked())},
             {"EnableDynamicDate", boolIni(dynDateCheck_->isChecked())},
             {"EnableDynamicNumeric", boolIni(dynNumCheck_->isChecked())},
+            {"EnableEmojiCandidates", boolIni(emojiCheck_->isChecked())},
             {"EnableDynamicCompletion", boolIni(dynCompCheck_->isChecked())},
             {"EnableZSymbols", boolIni(zSymbolsCheck_->isChecked())},
             {"PunctStyle", punctIni},
@@ -1114,6 +1122,7 @@ private:
             {"include_fallback_english", fallbackEnCheck_->isChecked()},
             {"enable_dynamic_date", dynDateCheck_->isChecked()},
             {"enable_dynamic_numeric", dynNumCheck_->isChecked()},
+            {"enable_emoji_candidates", emojiCheck_->isChecked()},
             {"enable_history_learning", learnCheck_->isChecked()},
             {"reset_mode_on_focus_in", resetOnFocusCheck_->isChecked()},
             {"enable_latin_mode_switch", enableLatinSwitchCheck_->isChecked()},
@@ -1321,6 +1330,7 @@ private:
     QCheckBox *fallbackEnCheck_ = nullptr;
     QCheckBox *dynDateCheck_ = nullptr;
     QCheckBox *dynNumCheck_ = nullptr;
+    QCheckBox *emojiCheck_ = nullptr;
     QCheckBox *dynCompCheck_ = nullptr;
     QCheckBox *zSymbolsCheck_ = nullptr;
     QComboBox *punctCombo_ = nullptr;

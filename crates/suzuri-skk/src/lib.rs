@@ -2,6 +2,7 @@
 
 pub mod colloc;
 pub mod dict;
+pub mod emoji;
 pub mod engine;
 pub mod english;
 pub mod features;
@@ -14,6 +15,7 @@ pub mod simd;
 
 pub use colloc::{CollocScore, CollocTable};
 pub use dict::{Candidate, CandidateKind, CandidateSource, SkkDict};
+pub use emoji::{EmojiEntry, EmojiItem, EmojiLexicon};
 pub use engine::{ConvertRequest, EngineConfig, RankedCandidate, SuzuriSkkEngine};
 pub use english::{EnglishEntry, EnglishLexicon};
 pub use freq::FreqTable;

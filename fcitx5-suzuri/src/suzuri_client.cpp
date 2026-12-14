@@ -364,6 +364,7 @@ bool SuzuriClient::sendConfig(const ClientConfigPayload &cfg) {
        << "\",\"include_fallback_english\":" << bstr(cfg.includeFallbackEnglish)
        << ",\"enable_dynamic_date\":" << bstr(cfg.enableDynamicDate)
        << ",\"enable_dynamic_numeric\":" << bstr(cfg.enableDynamicNumeric)
+       << ",\"enable_emoji_candidates\":" << bstr(cfg.enableEmojiCandidates)
        << ",\"enable_history_learning\":" << bstr(cfg.enableHistoryLearning)
        << ",\"reset_mode_on_focus_in\":" << bstr(cfg.resetModeOnFocusIn)
        << ",\"enable_latin_mode_switch\":" << bstr(cfg.enableLatinModeSwitch)

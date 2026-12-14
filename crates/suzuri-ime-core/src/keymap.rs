@@ -31,6 +31,7 @@ pub enum Action {
     UndoCommit,
     RetroConvert,
     JaToEnConvert,
+    EmojiConvert,
     RegisterWord,
     PurgeWord,
     DynamicComplete,
@@ -63,6 +64,7 @@ pub const ALL_ACTIONS: &[Action] = &[
     Action::UndoCommit,
     Action::RetroConvert,
     Action::JaToEnConvert,
+    Action::EmojiConvert,
     Action::RegisterWord,
     Action::PurgeWord,
     Action::DynamicComplete,
@@ -97,6 +99,7 @@ impl Action {
             Action::UndoCommit => "undo_commit",
             Action::RetroConvert => "retro_convert",
             Action::JaToEnConvert => "ja_to_en_convert",
+            Action::EmojiConvert => "emoji_convert",
             Action::RegisterWord => "register_word",
             Action::PurgeWord => "purge_word",
             Action::DynamicComplete => "dynamic_complete",
@@ -309,6 +312,7 @@ impl Default for KeyMap {
         km.set_str(Action::UndoCommit, "Ctrl+Backspace,Ctrl+/");
         km.set_str(Action::RetroConvert, "Ctrl+Shift+Space");
         km.set_str(Action::JaToEnConvert, "Ctrl+e");
+        km.set_str(Action::EmojiConvert, "Ctrl+Shift+E");
         km.set_str(Action::RegisterWord, "Ctrl+r");
         km.set_str(Action::PurgeWord, "X");
         km.set_str(Action::DynamicComplete, "Tab");

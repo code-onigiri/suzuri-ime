@@ -452,6 +452,49 @@ def main() -> None:
                 cli.send_special(sid, KEY_ESCAPE)
             print("[OK] v1.1 Ja->En Layer-K (てくのろじー->technology) & Layer-M Ctrl+e (ぎじゅつ->technology, せってい->settings) verified")
 
+            # 11. v1.2 Emoji & Kaomoji (auto behind JP, `かおもじ`, `/fire` abbrev, `Ctrl+Shift+E` JP & EN picker!)
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": "可愛い"})
+            for ch in "Neko":
+                cli.send_char(sid, ch)
+            r_neko = cli.send_special(sid, KEY_SPACE)
+            neko_surfs = [c["surface"] for c in r_neko["candidates"]]
+            assert neko_surfs[0] == "猫" and "🐱" in neko_surfs and "(=^・^=)" in neko_surfs, neko_surfs[:8]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
+            for ch in "Kaomoji":
+                cli.send_char(sid, ch)
+            r_km = cli.send_special(sid, KEY_SPACE)
+            km_surfs = [c["surface"] for c in r_km["candidates"]]
+            assert "(´∀｀)" in km_surfs and "(；ω；)" in km_surfs, km_surfs[:8]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+
+            for ch in "/fire":
+                cli.send_char(sid, ch)
+            r_fire = cli.send_special(sid, KEY_SPACE)
+            assert r_fire["candidates"][0]["surface"] == "🔥", r_fire["candidates"][:4]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+
+            for ch in "Egao":
+                cli.send_char(sid, ch)
+            r_ep = cli.send_special(sid, ord("E"), ctrl=True, shift=True, unicode="E")
+            ep_surfs = [c["surface"] for c in r_ep["candidates"]]
+            assert ep_surfs[0] == "😊" and "(´∀｀)" in ep_surfs, ep_surfs[:10]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+
+            for ch in "Shrug":
+                cli.send_char(sid, ch)
+            r_shrug = cli.send_special(sid, ord("E"), ctrl=True, shift=True, unicode="E")
+            sh_surfs = [c["surface"] for c in r_shrug["candidates"]]
+            assert "¯\\_(ツ)_/¯" in sh_surfs and "🤷" in sh_surfs, sh_surfs[:6]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+            print("[OK] v1.2 Emoji & Kaomoji (▽ねこ->猫+🐱+(=^・^=), ▽かおもじ, /fire->🔥, Ctrl+Shift+E) verified")
+
             cli.close()
             latencies_us.sort()
             p50 = latencies_us[len(latencies_us) // 2]

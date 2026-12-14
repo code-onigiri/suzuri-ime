@@ -12,7 +12,7 @@ The Rust workspace has ZERO third-party crate dependencies (uses only Rust `std`
 
 2. Prebuilt Runtime Data Bundle (`suzuri-data`)
 -----------------------------------------------
-The prebuilt runtime data archive (`suzuri-data-v1.1.0.tar.zst`) distributed via
+The prebuilt runtime data archive (`suzuri-data-v1.2.0.tar.zst`) distributed via
 GitHub Releases is compiled from and/or trained using the following open-source
 dictionaries, corpora, and pretrained models. Users redistributing the data
 bundle must comply with the respective upstream licenses below:
@@ -31,6 +31,10 @@ bundle must comply with the respective upstream licenses below:
   lexicon (`ja_en_v1.tsv`)
   - Source: Electronic Dictionary Research and Development Group (https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project)
   - License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+
+- **Unicode CLDR Emoji Annotations** — Japanese & English emoji keywords (`emoji_v1.tsv`)
+  - Source: Unicode, Inc. (https://github.com/unicode-org/cldr)
+  - License: Unicode License v3 (SPDX: Unicode-3.0)
 
 - **Wikidata** — structured entity readings & domain co-occurrences
   - Source: Wikimedia Foundation (https://www.wikidata.org/)

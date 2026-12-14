@@ -463,4 +463,62 @@ ai /AI/
         let (_, r_sw) = type_keys(&mut sess, &mut engine, &k_sw);
         assert_eq!(r_sw.candidates[0].surface, "technology", "got {:?}", r_sw.candidates);
     }
+
+    #[test]
+    fn v1_2_emoji_and_kaomoji_auto_abbrev_and_picker() {
+        let mut engine = test_engine();
+        engine.dict.emoji = suzuri_skk::EmojiLexicon::from_tsv_str(
+            "fire\t🔥;fire\t\nrocket\t🚀;rocket\t\nshrug\t🤷;お手上げ\t¯\\_(ツ)_/¯\nえがお\t😊;笑顔|😄;にっこり\t(´∀｀)|(^_^)\nかおもじ\t\t(´∀｀)|(；ω；)\nしゃしん\t📸;写真|📷;カメラ\t\n",
+        );
+        let mut sess = ImeSession::new(ImeConfig::default());
+
+        // 1. Auto emoji behind Japanese #1 (`▽しゃしん` -> `写真` #1, `📸` in candidates!)
+        let mut k_sh: Vec<KeyEvent> = "Shashin".chars().map(KeyEvent::char_key).collect();
+        k_sh.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_sh) = type_keys(&mut sess, &mut engine, &k_sh);
+        assert_eq!(r_sh.candidates[0].surface, "写真");
+        assert!(
+            r_sh.candidates.iter().any(|c| c.surface == "📸"),
+            "got {:?}",
+            r_sh.candidates
+        );
+        sess.reset();
+
+        // 2. Dedicated trigger `▽かおもじ` + Space lists kaomoji right away!
+        let mut k_km: Vec<KeyEvent> = "Kaomoji".chars().map(KeyEvent::char_key).collect();
+        k_km.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_km) = type_keys(&mut sess, &mut engine, &k_km);
+        assert!(
+            r_km.candidates.iter().any(|c| c.surface == "(´∀｀)"),
+            "got {:?}",
+            r_km.candidates
+        );
+        sess.reset();
+
+        // 3. Abbrev shortcode `/fire` + Space -> `🔥`, `/shrug` + Space -> `🤷` & `¯\_(ツ)_/¯`
+        let mut k_ab: Vec<KeyEvent> = "/fire".chars().map(KeyEvent::char_key).collect();
+        k_ab.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_ab) = type_keys(&mut sess, &mut engine, &k_ab);
+        assert_eq!(r_ab.candidates[0].surface, "🔥", "got {:?}", r_ab.candidates);
+        sess.reset();
+
+        // 4. Dedicated picker `Ctrl+Shift+E` on Japanese reading (`▽えがお`) AND English prefix (`▽Rock`)!
+        let mut k_ep: Vec<KeyEvent> = "Egao".chars().map(KeyEvent::char_key).collect();
+        let mut ctrl_shift_e = KeyEvent::ctrl_char('E');
+        ctrl_shift_e.shift = true;
+        k_ep.push(ctrl_shift_e.clone());
+        let (_, r_ep) = type_keys(&mut sess, &mut engine, &k_ep);
+        assert_eq!(r_ep.candidates[0].surface, "😊", "got {:?}", r_ep.candidates);
+        assert!(
+            r_ep.candidates.iter().any(|c| c.surface == "(´∀｀)"),
+            "got {:?}",
+            r_ep.candidates
+        );
+        sess.reset();
+
+        let mut k_pref: Vec<KeyEvent> = "Rock".chars().map(KeyEvent::char_key).collect();
+        k_pref.push(ctrl_shift_e);
+        let (_, r_pref) = type_keys(&mut sess, &mut engine, &k_pref);
+        assert_eq!(r_pref.candidates[0].surface, "🚀", "got {:?}", r_pref.candidates);
+    }
 }

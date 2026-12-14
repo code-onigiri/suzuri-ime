@@ -116,6 +116,7 @@ pub struct ImeConfig {
     pub include_fallback_english: bool,
     pub enable_dynamic_date: bool,
     pub enable_dynamic_numeric: bool,
+    pub enable_emoji_candidates: bool,
     pub enable_history_learning: bool,
     pub reset_mode_on_focus_in: bool,
     /// Enable halfwidth (`A`) / fullwidth (`Ａ`) Latin mode switch keys (`mode_latin` / `mode_fullwidth_latin`).
@@ -149,6 +150,7 @@ impl Default for ImeConfig {
             include_fallback_english: true,
             enable_dynamic_date: true,
             enable_dynamic_numeric: true,
+            enable_emoji_candidates: true,
             enable_history_learning: true,
             reset_mode_on_focus_in: false,
             enable_latin_mode_switch: false,
@@ -1004,6 +1006,11 @@ impl ImeSession {
             return self.skk_trigger_ja_to_en(engine, ev.surrounding_left.as_deref());
         }
 
+        // Dedicated Emoji & Kaomoji picker (`Action::EmojiConvert`, default `Ctrl+Shift+E`)
+        if self.keymap.matches(Action::EmojiConvert, ev) {
+            return self.skk_trigger_emoji_convert(engine, ev.surrounding_left.as_deref());
+        }
+
         let Some(ch) = ev.unicode else {
             return self.build_response(true, String::new(), 0);
         };
@@ -1608,6 +1615,107 @@ impl ImeSession {
             }
         }
 
+        // 4c. Emoji & Kaomoji auto-candidates (unobtrusive behind Japanese #1; promoted for
+        //     dedicated trigger readings like `えもじ`/`かおもじ`/`ぴえん` and Abbrev shortcodes like `/fire`, `/shrug`).
+        if self.config.enable_emoji_candidates
+            && explicit_okuri.is_none()
+            && !engine.dict.emoji.is_empty()
+            && (abbrev || !romaji_broken)
+        {
+            let emoji_key = if abbrev {
+                reading.to_ascii_lowercase()
+            } else {
+                reading.clone()
+            };
+            if let Some(entry) = engine.dict.emoji.lookup(&emoji_key) {
+                let is_trigger = abbrev
+                    || matches!(
+                        reading.as_str(),
+                        "えもじ" | "かおもじ" | "ぴえん" | "しょぼん" | "どげざ" | "きごう"
+                    );
+                let top_score = ranked
+                    .iter()
+                    .map(|r| r.total_score)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let base_top = if top_score.is_finite() { top_score } else { 0.0 };
+                // For normal Japanese readings, place auto-emojis cleanly AFTER Top-3 homophones
+                // so we never push #2/#3 real kanji/English homophones down, while keeping emojis on Page 1!
+                let anchor_score = if abbrev {
+                    if ranked.is_empty() { 4.0 } else { base_top + 0.5 }
+                } else if is_trigger {
+                    base_top - 0.10
+                } else {
+                    let mut scs: Vec<f32> = ranked.iter().map(|r| r.total_score).collect();
+                    scs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+                    let third = scs.get(2).copied().or_else(|| scs.last().copied()).unwrap_or(0.0);
+                    third - 0.05
+                };
+                let hist_q = engine.history.prepare_query(&reading, &left_ctx, &[]);
+                let max_em = if is_trigger { 12 } else { 2 };
+                let max_km = if is_trigger { 12 } else { 1 };
+                let mut rank_offset = 0usize;
+                for item in entry.emojis.iter().take(max_em) {
+                    if ranked.iter().any(|x| x.candidate.surface == item.symbol) {
+                        continue;
+                    }
+                    let h = hist_q(&item.symbol);
+                    let ann = if item.name.is_empty() {
+                        "[絵文字]".to_string()
+                    } else {
+                        format!("[絵文字] {}", item.name)
+                    };
+                    let sc = anchor_score - 0.005 * (rank_offset as f32)
+                        + engine.config.w_mru * h.mru_score
+                        + engine.config.w_correction * h.correction_delta;
+                    ranked.push(RankedCandidate {
+                        candidate: suzuri_skk::Candidate {
+                            surface: item.symbol.clone(),
+                            stem: item.symbol.clone(),
+                            okuri: None,
+                            reading: reading.clone(),
+                            annotation: Some(ann),
+                            dict_prior: 0.60,
+                            freq_prior: 0.0,
+                            is_explicit_okuri: false,
+                            source: CandidateSource::DomainDict,
+                            kind: suzuri_skk::CandidateKind::Word,
+                        },
+                        total_score: sc,
+                        neural_score: sc,
+                        history: h,
+                    });
+                    rank_offset += 1;
+                }
+                for km in entry.kaomoji.iter().take(max_km) {
+                    if ranked.iter().any(|x| x.candidate.surface == *km) {
+                        continue;
+                    }
+                    let h = hist_q(km);
+                    let sc = anchor_score - 0.005 * (rank_offset as f32)
+                        + engine.config.w_mru * h.mru_score
+                        + engine.config.w_correction * h.correction_delta;
+                    ranked.push(RankedCandidate {
+                        candidate: suzuri_skk::Candidate {
+                            surface: km.clone(),
+                            stem: km.clone(),
+                            okuri: None,
+                            reading: reading.clone(),
+                            annotation: Some("[顔文字]".to_string()),
+                            dict_prior: 0.55,
+                            freq_prior: 0.0,
+                            is_explicit_okuri: false,
+                            source: CandidateSource::DomainDict,
+                            kind: suzuri_skk::CandidateKind::Word,
+                        },
+                        total_score: sc,
+                        neural_score: sc,
+                        history: h,
+                    });
+                    rank_offset += 1;
+                }
+            }
+        }
+
         // 5. Dynamic date/time candidates (#10: `きょう`, `あした`, `いま`, `にちじ`, etc.)
         if self.config.enable_dynamic_date && !abbrev && explicit_okuri.is_none() {
             for dc in dynamic_date_candidates(&reading) {
@@ -1669,6 +1777,11 @@ impl ImeSession {
         // Switch current `▼` conversion to Japanese -> English translations (`Ctrl+e`)
         if self.keymap.matches(Action::JaToEnConvert, ev) {
             return self.skk_trigger_ja_to_en(engine, ev.surrounding_left.as_deref());
+        }
+
+        // Switch current `▼` conversion to Emoji & Kaomoji picker (`Ctrl+Shift+E`)
+        if self.keymap.matches(Action::EmojiConvert, ev) {
+            return self.skk_trigger_emoji_convert(engine, ev.surrounding_left.as_deref());
         }
 
         // Recursive user dictionary registration (KeyMap customizable, default `Ctrl-r`)
@@ -2741,6 +2854,183 @@ impl ImeSession {
             left_context: left_ctx,
         };
         self.flash_aux = format!("和英変換: {reading}");
+        self.build_response(true, String::new(), 0)
+    }
+
+    /// Dedicated Emoji & Kaomoji picker (`Action::EmojiConvert`, default `Ctrl+Shift+E`):
+    /// Works in both `▽` Composing and `▼` Converting on Japanese readings (`えがお`, `ねこ`,
+    /// `ありがとう`, `かおもじ`) AND English shortcodes (`fire`, `rocket`, `smile`, `shrug`).
+    fn skk_trigger_emoji_convert(
+        &mut self,
+        engine: &SuzuriSkkEngine,
+        surrounding_left: Option<&str>,
+    ) -> ImeResponse {
+        let (reading, raw_ascii, abbrev, left_ctx) = match &mut self.phase {
+            Phase::Composing {
+                kana,
+                cursor_char,
+                romaji,
+                raw_ascii,
+                abbrev,
+                ..
+            } => {
+                if !*abbrev {
+                    let fl = romaji.flush_for_convert();
+                    if !fl.is_empty() {
+                        insert_at_char(kana, *cursor_char, &fl);
+                        *cursor_char += fl.chars().count();
+                    }
+                }
+                (
+                    kana.clone(),
+                    raw_ascii.clone(),
+                    *abbrev,
+                    self.effective_left_context(surrounding_left),
+                )
+            }
+            Phase::Converting {
+                orig_reading,
+                orig_raw_ascii,
+                orig_abbrev,
+                left_context,
+                ..
+            } => (
+                orig_reading.clone(),
+                orig_raw_ascii.clone(),
+                *orig_abbrev,
+                left_context.clone(),
+            ),
+            _ => return self.build_response(false, String::new(), 0),
+        };
+
+        let raw_lc = raw_ascii.to_ascii_lowercase();
+        let mut matched_entries = Vec::new();
+        if !reading.is_empty() {
+            if let Some(e) = engine.dict.emoji.lookup(&reading) {
+                matched_entries.push(e);
+            }
+        }
+        if !raw_lc.is_empty() && raw_lc != reading {
+            if let Some(e) = engine.dict.emoji.lookup(&raw_lc) {
+                matched_entries.push(e);
+            }
+        }
+        // Prefix fallback if exact match yielded no entry
+        if matched_entries.is_empty() {
+            if !reading.is_empty() && reading.chars().all(suzuri_skk::dict::is_hiragana) {
+                matched_entries.extend(engine.dict.emoji.lookup_prefix(&reading, 5));
+            }
+            if matched_entries.is_empty() && raw_lc.len() >= 2 {
+                matched_entries.extend(engine.dict.emoji.lookup_prefix(&raw_lc, 5));
+            }
+        }
+
+        let query_label = if !reading.is_empty() && reading.chars().all(suzuri_skk::dict::is_hiragana) {
+            reading.clone()
+        } else if !raw_lc.is_empty() {
+            raw_lc.clone()
+        } else {
+            reading.clone()
+        };
+
+        if matched_entries.is_empty() {
+            self.flash_aux = format!("絵文字・顔文字候補なし: {query_label}");
+            return self.build_response(true, String::new(), 0);
+        }
+
+        let hist_q = engine.history.prepare_query(&query_label, &left_ctx, &[]);
+        let mut ranked: Vec<RankedCandidate> = Vec::new();
+        let mut all_emojis: Vec<&suzuri_skk::EmojiItem> = Vec::new();
+        let mut all_kaomoji: Vec<&String> = Vec::new();
+        for entry in &matched_entries {
+            for item in &entry.emojis {
+                if !all_emojis.iter().any(|x| x.symbol == item.symbol) {
+                    all_emojis.push(item);
+                }
+            }
+            for km in &entry.kaomoji {
+                if !all_kaomoji.iter().any(|x| *x == km) {
+                    all_kaomoji.push(km);
+                }
+            }
+        }
+        // Page-1 friendly interleaving: when both emojis & kaomoji exist, show top 5 emojis
+        // + top 4 kaomoji on Page 1, followed by the rest on Page 2+!
+        let mut ordered: Vec<(String, String)> = Vec::new();
+        let p1_em = if all_kaomoji.is_empty() { 27 } else { 5.min(all_emojis.len()) };
+        let p1_km = if all_emojis.is_empty() { 27 } else { 4.min(all_kaomoji.len()) };
+        for item in all_emojis.iter().take(p1_em) {
+            let ann = if item.name.is_empty() {
+                "[絵文字]".to_string()
+            } else {
+                format!("[絵文字] {}", item.name)
+            };
+            ordered.push((item.symbol.clone(), ann));
+        }
+        for km in all_kaomoji.iter().take(p1_km) {
+            ordered.push(((*km).clone(), "[顔文字]".to_string()));
+        }
+        for item in all_emojis.iter().skip(p1_em).take(22) {
+            let ann = if item.name.is_empty() {
+                "[絵文字]".to_string()
+            } else {
+                format!("[絵文字] {}", item.name)
+            };
+            ordered.push((item.symbol.clone(), ann));
+        }
+        for km in all_kaomoji.iter().skip(p1_km).take(14) {
+            ordered.push(((*km).clone(), "[顔文字]".to_string()));
+        }
+        for (idx, (surf, ann)) in ordered.into_iter().enumerate() {
+            if ranked.iter().any(|x| x.candidate.surface == surf) {
+                continue;
+            }
+            let h = hist_q(&surf);
+            let sc = 10.0 - 0.15 * (idx as f32)
+                + engine.config.w_mru * h.mru_score
+                + engine.config.w_correction * h.correction_delta;
+            ranked.push(RankedCandidate {
+                candidate: suzuri_skk::Candidate {
+                    surface: surf.clone(),
+                    stem: surf,
+                    okuri: None,
+                    reading: query_label.clone(),
+                    annotation: Some(ann),
+                    dict_prior: 0.90,
+                    freq_prior: 0.0,
+                    is_explicit_okuri: false,
+                    source: CandidateSource::DomainDict,
+                    kind: suzuri_skk::CandidateKind::Word,
+                },
+                total_score: sc,
+                neural_score: sc,
+                history: h,
+            });
+        }
+        drop(hist_q);
+        ranked.sort_by(|a, b| {
+            b.total_score
+                .partial_cmp(&a.total_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let top_pred = ranked.first().map(|r| r.candidate.surface.clone());
+        let seg = ConvertSegmentState {
+            reading: query_label.clone(),
+            candidates: ranked,
+            selected: 0,
+            top_predicted: top_pred,
+        };
+        self.phase = Phase::Converting {
+            segments: vec![seg],
+            active_seg: 0,
+            explicit_okuri: None,
+            orig_reading: reading,
+            orig_raw_ascii: raw_ascii,
+            orig_abbrev: abbrev,
+            left_context: left_ctx,
+        };
+        self.flash_aux = format!("絵文字・顔文字: {query_label}");
         self.build_response(true, String::new(), 0)
     }
 

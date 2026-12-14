@@ -2,6 +2,19 @@
 
 All notable changes to `suzuri-ime` are documented in this file.
 
+## [1.2.0] - 2026-12-14
+
+Added full **Emoji & Kaomoji** conversion support with zero regression on Japanese accuracy or latency.
+
+### Highlights
+- **Emoji & Kaomoji Lexicon (`emoji_v1.tsv`, 7,674 keys / 428 KB)**:
+  - Compiled from official Unicode CLDR Japanese + English emoji annotations (`Unicode-3.0`, 1,923+ emojis with VS16 color presentation normalization) plus curated Japanese kaomoji & ASCII emoticons.
+  - Pure-Rust O(log N) binary-search loader ([emoji.rs](crates/suzuri-skk/src/emoji.rs)), loaded automatically by `suzuri-server` (`--emoji PATH`).
+- **Two Seamless Input Paths**:
+  - **Automatic unobtrusive candidates in `▽` conversion** (toggleable via `EnableEmojiCandidates` in `suzuri-settings`): surfaces top 2 emojis + 1 kaomoji cleanly *after* Top-3 homophones so Japanese Top-1/Top-3 are untouched (`▽ねこ` → `猫`, `ネコ`, `根子`, `🐱`, `🐈`, `(=^・^=)`), while dedicated trigger words (`▽かおもじ`, `▽えもじ`, `▽ぴえん`) and Abbrev shortcodes (`/fire` → `🔥`, `/rocket` → `🚀`, `/shrug` → `¯\_(ツ)_/¯`) surface immediately at the top.
+  - **Dedicated Emoji & Kaomoji Picker (`Action::EmojiConvert`, default `Ctrl+Shift+E`)**: works in both `▽` and `▼` on Japanese readings (`▽えがお`), English shortcodes (`▽fire`, `▽shrug`), and prefixes (`▽rock` → `🚀`), interleaving top 5 emojis + top 4 kaomoji on Page 1.
+- **Data Bundle**: `suzuri-data-v1.2.0.tar.zst` (161 MiB, includes `emoji_v1.tsv` + Unicode CLDR attribution in `NOTICE`).
+
 ## [1.1.0] - 2026-12-14
 
 Major practical usability upgrade focused on **SKK-Hybrid**, **colloquial Japanese**, **Japanese → English translation**, and **gaming vocabulary**.

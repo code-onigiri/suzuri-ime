@@ -73,6 +73,7 @@ impl ServerState {
         if let Some(v) = p.include_fallback_english { cfg.include_fallback_english = v; }
         if let Some(v) = p.enable_dynamic_date { cfg.enable_dynamic_date = v; }
         if let Some(v) = p.enable_dynamic_numeric { cfg.enable_dynamic_numeric = v; }
+        if let Some(v) = p.enable_emoji_candidates { cfg.enable_emoji_candidates = v; }
         if let Some(v) = p.enable_history_learning { cfg.enable_history_learning = v; }
         if let Some(v) = p.reset_mode_on_focus_in { cfg.reset_mode_on_focus_in = v; }
         if let Some(v) = p.enable_latin_mode_switch { cfg.enable_latin_mode_switch = v; }
@@ -314,6 +315,7 @@ fn main() {
     let mut sem_override: Option<PathBuf> = None;
     let mut english_override: Option<PathBuf> = None;
     let mut ja_en_override: Option<PathBuf> = None;
+    let mut emoji_override: Option<PathBuf> = None;
     let mut user_dict_path = default_user_dict_path();
     let mut history_path = default_history_path();
     let mut custom_romaji_path = default_custom_romaji_path();
@@ -332,6 +334,7 @@ fn main() {
             "--sem" => sem_override = Some(PathBuf::from(args.next().expect("--sem needs path"))),
             "--english" => english_override = Some(PathBuf::from(args.next().expect("--english needs path"))),
             "--ja-en" => ja_en_override = Some(PathBuf::from(args.next().expect("--ja-en needs path"))),
+            "--emoji" => emoji_override = Some(PathBuf::from(args.next().expect("--emoji needs path"))),
             "--user-dict" => user_dict_path = PathBuf::from(args.next().expect("--user-dict needs path")),
             "--history" => history_path = PathBuf::from(args.next().expect("--history needs path")),
             "--romaji-tsv" => {
@@ -425,6 +428,16 @@ fn main() {
             ],
         )
     });
+    let emoji_path = emoji_override.or_else(|| {
+        resolve_artifact(
+            &roots,
+            &[
+                "emoji_v1.tsv",
+                "dicts/emoji_v1.tsv",
+                "artifacts/emoji_v1.tsv",
+            ],
+        )
+    });
     let model_path = model_override.or_else(|| {
         resolve_artifact(
             &roots,
@@ -483,6 +496,17 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("[suzuri-server] Warning: failed to load ja_en {:?}: {e}", p);
+            }
+        }
+    }
+    if let Some(ref p) = emoji_path {
+        match suzuri_skk::EmojiLexicon::load_tsv(p) {
+            Ok(lex) => {
+                eprintln!("[suzuri-server] Loaded emoji {:?} ({} keys)", p, lex.len());
+                dict.emoji = lex;
+            }
+            Err(e) => {
+                eprintln!("[suzuri-server] Warning: failed to load emoji {:?}: {e}", p);
             }
         }
     }

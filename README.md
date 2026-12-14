@@ -4,19 +4,19 @@
 
 [![Homepage](https://img.shields.io/badge/Homepage-suzuri--ime-e04838.svg)](https://code-onigiri.github.io/suzuri-ime/)
 [![CI](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml/badge.svg)](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v1.1.0-brightgreen.svg)](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0)
+[![Release](https://img.shields.io/badge/Release-v1.2.0-brightgreen.svg)](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.2.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust: Zero Dependencies](https://img.shields.io/badge/Rust-zero%20external%20crates-orange.svg)](#アーキテクチャ)
 [![NixOS Flake](https://img.shields.io/badge/NixOS-Flake%20%26%20Module-5277C3.svg)](#方法-1-nixos-flakenixosmodulessuzuri推奨)
 
 **suzuri-ime** は、SKK の「変換区間を明示するストレスフリーさ」と、送り仮名・口語語尾・末尾助詞・連文節まで左文脈から一発変換できる快適さ、さらに **Meltype 風の日英シームレス変換** と **和英変換（`Ctrl+e`）** を 1 つに統合した Linux (Wayland / X11) 向け Fcitx5 IME です。
 
-| 項目 | 仕様・実測値（v1.1.0） |
+| 項目 | 仕様・実測値（v1.2.0） |
 | --- | --- |
 | **推論レイテンシ** | p99 **≤ 0.173 ms**（AJIMEE-SKK Test p50 **46.6 μs**・日英衝突 p99 **0.155 ms**・ゲーム/口語 p99 **0.132 ms**） |
-| **IPC 往復遅延 (RTT)** | p50 **45.0 μs**（Unix ドメインソケット） |
+| **IPC 往復遅延 (RTT)** | p50 **21.2 μs**（かな直接入力 `a`→`あ`）/ **36.7 μs**（E2E 変換込み） |
 | **変換精度（Top-1）** | **AJIMEE-SKK Test 90.37%** / **ゲーム・口語 98.41%**（口語・促音タイポ 100%） / **サブカル 98.00%** / **日英衝突 95.29%** |
-| **収録辞書規模** | 日本語 **1,817,373 語** (`.szdk`) ＋ **英語 50,295 語** (`english_v1.tsv`) ＋ **和英 41,793 読み** (`ja_en_v1.tsv`) ＋ **588.0 万共起** (`colloc_v5.szcl`) |
+| **収録辞書規模** | 日本語 **1,817,373 語** (`.szdk`) ＋ **英語 50,295 語** ＋ **和英 41,793 読み** ＋ **絵文字・顔文字 7,674 キー** ＋ **588.0 万共起** |
 | **デーモン起動時間** | 約 **350–400 ms**（常駐 1 回のみ、外部 Rust クレート依存ゼロ） |
 | **設定 GUI** | ネイティブ **Qt6 アプリ (`suzuri-settings`)**（7 タブ・キーキャプチャ・ライブ反映） |
 
@@ -45,6 +45,7 @@
   - **末尾助詞ストリップ＆連文節補完**: 辞書にない複合語でも `▽しゃしんを` → `写真を`、`▽にほんごにゅうりょく` → `日本語入力` へ自動フォールバック。
   - **Shift 押し忘れの後付け変換 (`Ctrl+Shift+Space`)**: そのまま確定してしまったひらがな（例: `今日はしゃしん`）の直前で押すと、直前の読みだけを消して即座に文脈変換（`写真`）に入ります。
   - **日本語読み → 英語変換 (`ja_en_v1.tsv`)**: `▽てくのろじー` で `テクノロジー` と一緒に `technology` が候補に出るほか、`▽ぎじゅつ` + `Ctrl+e` で `technology` / `technique` へ直接和英変換できます。
+  - **絵文字・顔文字変換 (`emoji_v1.tsv`, 7,674 キー)**: 通常変換で上位同音語を邪魔せずに `▽ねこ` → `猫 … 🐱 🐈 (=^・^=)`、`▽かおもじ` → `(´∀｀)` `(；ω；)`、`/fire` → `🔥` を提示。`Ctrl+Shift+E` で日本語読み・英語ショートコード・前方一致による絵文字・顔文字専用ピッカーへ即切替できます。
 - **Meltype 風の日英シームレス変換（`▽` モード限定・v10 統一 NN リランカー）**
   - 日本語候補と英語候補（50,295 語の頻度付き英語辞書＋535 語の技術・ブランド正規表記）を **`SZSK0009` (v10) ニューラルリランカーで同一スコア空間に統一評価**。
   - `「試合は完全に」+Make → 負け` vs `「Makefileを実行する」+Make → make`、`「深い」+Ai → 愛` vs `「生成」+Ai → AI`、`「日本」+Go → 語` vs `「並行処理が得意な」+Go → Go` のような日英衝突語を左文脈から自動判別します。
@@ -98,7 +99,7 @@
 
 ### 方法 1: NixOS Flake（`nixosModules.suzuri`・推奨）
 
-辞書・ニューラルモデル一式（`suzuri-data`、約 161 MiB）は GitHub Releases (`v1.1.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
+辞書・ニューラルモデル一式（`suzuri-data`、約 161 MiB）は GitHub Releases (`v1.2.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
 
 1. `flake.nix` の `inputs` に追加:
 
@@ -179,7 +180,7 @@ fcitx5-configtool   # 「Suzuri」を追加して利用開始
 ```bash
 # 1. 辞書・モデルデータ（約 177 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
-curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.1.0/suzuri-data-v1.1.0.tar.zst \
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.2.0/suzuri-data-v1.2.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
 # 2. Pure-Rust デーモン＆シミュレータをビルド（外部クレート依存なし）
@@ -388,13 +389,14 @@ suzuri-server
 
 ## 同梱データ（`suzuri-data`）
 
-GitHub Releases ([v1.1.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0)) で配布している `suzuri-data-v1.1.0.tar.zst`（約 161 MiB）には以下が同梱されています（データ出典・ライセンス一覧は [NOTICE](NOTICE) を参照）。
+GitHub Releases ([v1.2.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.2.0)) で配布している `suzuri-data-v1.2.0.tar.zst`（約 161 MiB）には以下が同梱されています（データ出典・ライセンス一覧は [NOTICE](NOTICE) を参照）。
 
 | ファイル | 内容 |
 | --- | --- |
 | `merged_v9_games.szdk` | **1,817,373 語**の高速バイナリ SKK 辞書（現代語・ゲーム用語・慣用読み・サブカル/ボカロ難読語強化版） |
 | `english_v1.tsv` | **50,295 語**の頻度付き英語辞書＋**535 語**の正規技術・ブランド表記（前方補完＆1-Edit タイポ補正用） |
 | `ja_en_v1.tsv` | **41,793 読み**の和英辞書（カタカナ外来語→英語自動候補 ＋ `Ctrl+e` 意味和英変換、JMdict CC BY-SA 4.0 由来） |
+| `emoji_v1.tsv` | **7,674 キー**の絵文字・顔文字辞書（Unicode CLDR 日本語/英語ショートコード＋厳選顔文字、`Ctrl+Shift+E` ピッカー対応） |
 | `colloc_v5.szcl` | **588.0 万ペア**の文脈共起テーブル（日英バイリンガル＋ゲーム文脈共起強化版） |
 | `skk_reranker_v11.szsk` | **`SZSK0009` 日英・口語・ゲーム統一ニューラル文脈リランカー重み**（52 次元 Fusion） |
 | `ngram_v7.szng` | N-gram 頻度統計テーブル |

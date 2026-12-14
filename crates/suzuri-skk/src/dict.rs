@@ -12,6 +12,7 @@ use std::path::Path;
 const SZDK_MAGIC: &[u8; 8] = b"SZDK0001";
 
 use crate::colloc::CollocTable;
+use crate::emoji::EmojiLexicon;
 use crate::english::EnglishLexicon;
 use crate::ja_en::JaEnLexicon;
 use crate::freq::FreqTable;
@@ -102,6 +103,7 @@ pub struct SkkDict {
     pub sem: SemTable,
     pub english: EnglishLexicon,
     pub ja_en: JaEnLexicon,
+    pub emoji: EmojiLexicon,
     pub total_entries: usize,
     pub extra_entries: usize,
     pub label: String,
@@ -239,6 +241,7 @@ impl SkkDict {
             sem: SemTable::empty(),
             english: EnglishLexicon::empty(),
             ja_en: JaEnLexicon::empty(),
+            emoji: EmojiLexicon::empty(),
             total_entries,
             extra_entries: 0,
             label: path

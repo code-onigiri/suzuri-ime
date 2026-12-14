@@ -71,6 +71,8 @@ FCITX_CONFIGURATION(
                                           true};
     fcitx::Option<bool> enableDynamicNumeric{this, "EnableDynamicNumeric",
                                              "Dynamic Numeric (#) Conversion", true};
+    fcitx::Option<bool> enableEmojiCandidates{
+        this, "EnableEmojiCandidates", "Show Emoji & Kaomoji Candidates in Conversion", true};
     fcitx::Option<bool> enableDynamicCompletion{
         this, "EnableDynamicCompletion", "Dynamic Prefix Completion on Tab (opt-in)", false};
     fcitx::Option<bool> enableZSymbols{this, "EnableZSymbols", "Enable z-prefix Symbols", true};

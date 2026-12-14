@@ -236,6 +236,7 @@ void SuzuriEngine::pushConfigToServer() {
     p.includeFallbackEnglish = *config_.includeFallbackEnglish;
     p.enableDynamicDate = *config_.enableDynamicDate;
     p.enableDynamicNumeric = *config_.enableDynamicNumeric;
+    p.enableEmojiCandidates = *config_.enableEmojiCandidates;
     p.enableHistoryLearning = *config_.enableHistoryLearning;
     p.resetModeOnFocusIn = *config_.resetModeOnFocusIn;
     p.enableLatinModeSwitch = *config_.enableLatinModeSwitch;

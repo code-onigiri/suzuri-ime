@@ -55,6 +55,7 @@ struct ClientConfigPayload {
     bool includeFallbackEnglish = true;
     bool enableDynamicDate = true;
     bool enableDynamicNumeric = true;
+    bool enableEmojiCandidates = true;
     bool enableHistoryLearning = true;
     bool resetModeOnFocusIn = false;
     bool enableLatinModeSwitch = false;

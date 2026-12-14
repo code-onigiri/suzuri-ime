@@ -23,7 +23,7 @@
         in rec {
           suzuri-server = pkgs.stdenv.mkDerivation {
             pname = "suzuri-server";
-            version = "1.1.0";
+            version = "1.2.0";
             src = rustSrc;
 
             nativeBuildInputs = [
@@ -57,7 +57,7 @@
 
           fcitx5-suzuri = pkgs.stdenv.mkDerivation {
             pname = "fcitx5-suzuri";
-            version = "1.1.0";
+            version = "1.2.0";
             src = ./fcitx5-suzuri;
 
             nativeBuildInputs = [
@@ -77,7 +77,7 @@
 
           suzuri-settings = pkgs.stdenv.mkDerivation {
             pname = "suzuri-settings";
-            version = "1.1.0";
+            version = "1.2.0";
             src = ./suzuri-settings;
 
             nativeBuildInputs = [
@@ -100,11 +100,11 @@
 
           suzuri-data = pkgs.stdenvNoCC.mkDerivation {
             pname = "suzuri-data";
-            version = "1.1.0";
+            version = "1.2.0";
 
             src = pkgs.fetchurl {
-              url = "https://github.com/code-onigiri/suzuri-ime/releases/download/v1.1.0/suzuri-data-v1.1.0.tar.zst";
-              hash = "sha256-jMfziiRBpTxex7WTanEXFJnIwsNNuSLBQbrGmNh6wEg=";
+              url = "https://github.com/code-onigiri/suzuri-ime/releases/download/v1.2.0/suzuri-data-v1.2.0.tar.zst";
+              hash = "sha256-bO+sYz8+49hW3ljlXVTp0YP+m/pI7p1nJxDCf/Ucmv4=";
             };
 
             nativeBuildInputs = [ pkgs.zstd ];
