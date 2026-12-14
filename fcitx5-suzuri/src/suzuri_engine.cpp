@@ -86,24 +86,6 @@ void SuzuriEngine::initMenuActions() {
         subActions_.push_back(std::move(act));
     };
 
-    addMenuItem("suzuri-style-skk", "スタイル: SKK派生ハイブリッド (Ctrl+Shift+M)",
-                [this](fcitx::InputContext *ic) {
-                    std::string lbl;
-                    if (client_.sendSetStyle(sessionId(ic), "skk_hybrid", lbl) && !lbl.empty()) {
-                        ic->propertyFor(&factory_)->modeLabel = lbl;
-                        menuAction_->setShortText(lbl);
-                        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
-                    }
-                });
-    addMenuItem("suzuri-style-std", "スタイル: 通常IME (Ctrl+Shift+M)",
-                [this](fcitx::InputContext *ic) {
-                    std::string lbl;
-                    if (client_.sendSetStyle(sessionId(ic), "standard", lbl) && !lbl.empty()) {
-                        ic->propertyFor(&factory_)->modeLabel = lbl;
-                        menuAction_->setShortText(lbl);
-                        ic->updateUserInterface(fcitx::UserInterfaceComponent::StatusArea);
-                    }
-                });
     addMenuItem("suzuri-mode-hira", "モード: ひらがな (あ)", [this](fcitx::InputContext *ic) {
         std::string lbl;
         if (client_.sendSetMode(sessionId(ic), "hiragana", lbl) && !lbl.empty()) {

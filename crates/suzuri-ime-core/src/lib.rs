@@ -32,9 +32,12 @@ mod tests {
         let skk = "\
 ;; okuri-ari entries.
 とr /取/撮/採/
+とm /止/留/
 かw /変/代/替/
 ;; okuri-nasi entries.
 しゃしん /写真/
+にほんご /日本語/
+にゅうりょく /入力/
 かんじ /漢字/感じ/
 こうせい /校正/構成/
 すずり /硯/
@@ -370,5 +373,94 @@ ai /AI/
                 sess.reset();
             }
         }
+    }
+
+    #[test]
+    fn v1_1_colloquial_particles_compound_and_retro_convert() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+
+        // A1: Colloquial verb + sokuon typo in `▽` mode (`Tomettyata` -> `止めちゃった`)
+        let mut keys: Vec<KeyEvent> = "Tomettyata".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_colloq) = type_keys(&mut sess, &mut engine, &keys);
+        assert_eq!(r_colloq.candidates[0].surface, "止めちゃった", "got {:?}", r_colloq.candidates);
+        sess.reset();
+
+        // A2a: Automatic trailing particle stripping (`Shashinwo` -> `写真を`, `Torukara` -> `取るから`)
+        let mut k_part: Vec<KeyEvent> = "Shashinwo".chars().map(KeyEvent::char_key).collect();
+        k_part.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_part) = type_keys(&mut sess, &mut engine, &k_part);
+        assert_eq!(r_part.candidates[0].surface, "写真を", "got {:?}", r_part.candidates);
+        sess.reset();
+
+        let mut k_part2: Vec<KeyEvent> = "Torukara".chars().map(KeyEvent::char_key).collect();
+        k_part2.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_part2) = type_keys(&mut sess, &mut engine, &k_part2);
+        assert_eq!(r_part2.candidates[0].surface, "取るから", "got {:?}", r_part2.candidates);
+        sess.reset();
+
+        // A2b: Automatic 2-segment compound fallback (`Nihongonyuuryoku` -> `日本語入力`)
+        let mut k_comp: Vec<KeyEvent> = "Nihongonyuuryoku".chars().map(KeyEvent::char_key).collect();
+        k_comp.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_comp) = type_keys(&mut sess, &mut engine, &k_comp);
+        assert_eq!(r_comp.candidates[0].surface, "日本語入力", "got {:?}", r_comp.candidates);
+        sess.reset();
+
+        // A3: Retroactive conversion (`Ctrl+Shift+Space`) when user forgot Shift
+        let mut retro_ev = KeyEvent::special(keysym::SPACE);
+        retro_ev.ctrl = true;
+        retro_ev.shift = true;
+        retro_ev.surrounding_left = Some("今日はしゃしん".to_string());
+        let r_retro = sess.handle_key(&mut engine, None, &retro_ev);
+        assert_eq!(r_retro.delete_surrounding_chars, 4);
+        assert_eq!(r_retro.candidates[0].surface, "写真");
+        sess.reset();
+
+        // RetroConvert also recovers colloquial sokuon typos (`ここでとめっちゃた` -> deletes 6, converts `止めちゃった`)
+        let mut retro_ev2 = KeyEvent::special(keysym::SPACE);
+        retro_ev2.ctrl = true;
+        retro_ev2.shift = true;
+        retro_ev2.surrounding_left = Some("ここでとめっちゃた".to_string());
+        let r_retro2 = sess.handle_key(&mut engine, None, &retro_ev2);
+        assert_eq!(r_retro2.delete_surrounding_chars, 6);
+        assert_eq!(r_retro2.candidates[0].surface, "止めちゃった");
+    }
+
+    #[test]
+    fn v1_1_ja_to_en_katakana_and_semantic_convert() {
+        let mut engine = test_engine();
+        engine.dict.ja_en = suzuri_skk::JaEnLexicon::from_tsv_str(
+            "ぎじゅつ\t\ttechnology|technique|engineering\nてくのろじー\ttechnology\t\n",
+        );
+        let mut sess = ImeSession::new(ImeConfig::default());
+
+        // Layer K: `▽てくのろじー` + Space surfaces `technology` & `Technology` cleanly behind katakana
+        let mut k_tech: Vec<KeyEvent> = "Tekunoroji-".chars().map(KeyEvent::char_key).collect();
+        k_tech.push(KeyEvent::special(keysym::SPACE));
+        let (_, r_k) = type_keys(&mut sess, &mut engine, &k_tech);
+        let surfs: Vec<&str> = r_k.candidates.iter().map(|c| c.surface.as_str()).collect();
+        assert!(surfs.contains(&"technology"), "got {surfs:?}");
+        assert!(surfs.contains(&"Technology"), "got {surfs:?}");
+        sess.reset();
+
+        // Layer M: `▽ぎじゅつ` + Ctrl+e translates directly to `technology`, `technique`, `engineering`
+        let mut k_sem: Vec<KeyEvent> = "Gijutsu".chars().map(KeyEvent::char_key).collect();
+        k_sem.push(KeyEvent::ctrl_char('e'));
+        let (_, r_m) = type_keys(&mut sess, &mut engine, &k_sem);
+        assert_eq!(r_m.candidates[0].surface, "technology", "got {:?}", r_m.candidates);
+        assert!(
+            r_m.candidates.iter().any(|c| c.surface == "technique"),
+            "got {:?}",
+            r_m.candidates
+        );
+        sess.reset();
+
+        // Also works when switching mid-conversion (`▽ぎじゅつ` + Space -> `Ctrl+e`)
+        let mut k_sw: Vec<KeyEvent> = "Gijutsu".chars().map(KeyEvent::char_key).collect();
+        k_sw.push(KeyEvent::special(keysym::SPACE));
+        k_sw.push(KeyEvent::ctrl_char('e'));
+        let (_, r_sw) = type_keys(&mut sess, &mut engine, &k_sw);
+        assert_eq!(r_sw.candidates[0].surface, "technology", "got {:?}", r_sw.candidates);
     }
 }

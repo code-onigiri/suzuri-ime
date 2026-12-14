@@ -12,19 +12,24 @@ The Rust workspace has ZERO third-party crate dependencies (uses only Rust `std`
 
 2. Prebuilt Runtime Data Bundle (`suzuri-data`)
 -----------------------------------------------
-The prebuilt runtime data archive (`suzuri-data-v1.0.0.tar.zst`) distributed via
+The prebuilt runtime data archive (`suzuri-data-v1.1.0.tar.zst`) distributed via
 GitHub Releases is compiled from and/or trained using the following open-source
 dictionaries, corpora, and pretrained models. Users redistributing the data
 bundle must comply with the respective upstream licenses below:
 
-- **SKK Dictionaries (`SKK-JISYO.L`, etc.)** — incorporated into `merged_v8_modern.szdk`
+- **SKK Dictionaries (`SKK-JISYO.L`, etc.)** — incorporated into `merged_v9_games.szdk`
   - Source: SKK Development Team (https://github.com/skk-dev/dict)
   - License: GNU General Public License v2.0 or later (GPL-2.0-or-later)
 
 - **Japanese Wikipedia (`jawiki` dumps)** — proper-noun readings, subculture
-  readings, and statistical co-occurrence / N-gram tables (`merged_v8_modern.szdk`,
-  `colloc_v4.szcl`, `ngram_v7.szng`)
+  readings, and statistical co-occurrence / N-gram tables (`merged_v9_games.szdk`,
+  `colloc_v5.szcl`, `ngram_v7.szng`)
   - Source: Wikimedia Foundation (https://dumps.wikimedia.org/jawiki/)
+  - License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
+
+- **JMdict / EDICT** — Japanese-to-English katakana loanword & semantic translation
+  lexicon (`ja_en_v1.tsv`)
+  - Source: Electronic Dictionary Research and Development Group (https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project)
   - License: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
 
 - **Wikidata** — structured entity readings & domain co-occurrences
@@ -43,7 +48,7 @@ bundle must comply with the respective upstream licenses below:
   - License: Apache License 2.0
 
 - **Sarashina2.2-3B (`sbintuitions/sarashina2.2-3b`)** — used as an offline
-  distillation teacher during training of `skk_reranker_v10.szsk`
+  distillation teacher during training of `skk_reranker_v11.szsk`
   - Source: SB Intuitions (https://huggingface.co/sbintuitions/sarashina2.2-3b)
   - License: MIT License
 

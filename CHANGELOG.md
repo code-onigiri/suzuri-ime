@@ -2,6 +2,32 @@
 
 All notable changes to `suzuri-ime` are documented in this file.
 
+## [1.1.0] - 2026-12-14
+
+Major practical usability upgrade focused on **SKK-Hybrid**, **colloquial Japanese**, **Japanese → English translation**, and **gaming vocabulary**.
+
+### Highlights
+- **Colloquial Verb Inflection Chains & Sokuon Typo Recovery (`dict.rs`)**:
+  - Full implicit-okuri support for colloquial auxiliary chains (`止めちゃった`, `止めてる`, `止めとく`, `止めなきゃ`, `止めてみる`, `止めておく`, `止められなかった`, `食べられちゃった`, `行っちゃった`, `飲んじゃった`, `書いとく`, `泳いじゃった`, `見ちゃった`, etc.).
+  - Automatic sokuon typo recovery when an exact reading has no dictionary hit (`とめっちゃた` → `止めちゃった`, `たべっちゃた` → `食べちゃった`, `いっちゃた` → `行っちゃった`, `のんじゃた` → `飲んじゃった`), with zero latency overhead on normal readings.
+- **SKK-Hybrid OOV Rescue & Post-hoc Retroactive Conversion (`state.rs`)**:
+  - Automatic trailing particle/auxiliary stripping (`▽しゃしんを` → `写真を`, `▽とるから` → `撮るから`/`取るから`).
+  - Automatic 2–4 segment compound fallback (`▽にほんごにゅうりょく` → `日本語入力`).
+  - **`Action::RetroConvert` (default `Ctrl+Shift+Space`)**: recovers when Shift was forgotten and hiragana was committed directly (`今日はしゃしん` → deletes 4 chars & converts to `写真`; `ここでとめっちゃた` → deletes 6 chars & converts to `止めちゃった`).
+- **Japanese Reading → English Translation (`ja_en_v1.tsv`, 41,793 readings from JMdict CC BY-SA 4.0 + curated tech/gaming)**:
+  - **Layer K (Katakana loanwords)**: automatically surfaces English equivalents cleanly inside `▽` candidates (`▽てくのろじー` → `テクノロジー`, `technology`, `Technology`).
+  - **Layer M (`Action::JaToEnConvert`, default `Ctrl+e`)**: on-demand semantic Japanese → English translation in `▽`/`▼` without polluting normal Japanese Top-1 (`▽ぎじゅつ` + `Ctrl+e` → `technology`, `technique`, `engineering`; `▽せってい` + `Ctrl+e` → `settings`, `config`).
+- **Gaming Dictionary, Collocations & `v11` Neural Reranker (`skk_reranker_v11.szsk`)**:
+  - Added `merged_v9_games.szdk` (1,817,373 entries including curated gaming titles/mechanics/abbreviations + common reading variants `ふいんき` → `雰囲気`, `しゅみれーしょん` → `シミュレーション`, `たいく` → `体育`, `げいいん` → `原因`) and `colloc_v5.szcl` (5,879,832 pairs).
+  - Jointly trained `skk_reranker_v11.szsk` (`SZSK0009`) on 4M Japanese SKK + 250k 3B LLM teacher + bilingual + gaming/colloquial shards:
+    - **AJIMEE-SKK Test (748)**: **Top-1 90.37%** (up from 90.24%), MRR **0.9449**, **p99 0.173 ms**
+    - **Bilingual Collision (170)**: **Top-1 95.29%** (up from 92.94%), Top-3 **98.82%**, **p99 0.155 ms**
+    - **Broad Subculture (100)**: **Top-1 98.00%** (up from 97.00%), **p99 0.059 ms**
+    - **Games & Colloquial v1 (126 held-out)**: **Top-1 98.41%** (Colloquial **100%**, Sokuon Typo **100%**, Reading Variants **100%**, Gaming **97.75%**), **p99 0.132 ms**
+- **Streamlined SKK-Hybrid UI**:
+  - Focused `suzuri-settings` and the Fcitx5 tray menu cleanly on SKK-Hybrid (removing `Standard` mode clutter from primary UI while keeping protocol backwards-compatibility).
+  - Prebuilt data archive `suzuri-data-v1.1.0.tar.zst` (161 MiB).
+
 ## [1.0.0] - 2026-12-13
 
 First stable release of **suzuri-ime** — ultra-low-latency Pure-Rust SKK-hybrid & Standard Japanese IME for Fcitx5.

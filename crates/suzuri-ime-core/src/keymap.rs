@@ -29,6 +29,8 @@ pub enum Action {
     Commit,
     Cancel,
     UndoCommit,
+    RetroConvert,
+    JaToEnConvert,
     RegisterWord,
     PurgeWord,
     DynamicComplete,
@@ -59,6 +61,8 @@ pub const ALL_ACTIONS: &[Action] = &[
     Action::Commit,
     Action::Cancel,
     Action::UndoCommit,
+    Action::RetroConvert,
+    Action::JaToEnConvert,
     Action::RegisterWord,
     Action::PurgeWord,
     Action::DynamicComplete,
@@ -91,6 +95,8 @@ impl Action {
             Action::Commit => "commit",
             Action::Cancel => "cancel",
             Action::UndoCommit => "undo_commit",
+            Action::RetroConvert => "retro_convert",
+            Action::JaToEnConvert => "ja_to_en_convert",
             Action::RegisterWord => "register_word",
             Action::PurgeWord => "purge_word",
             Action::DynamicComplete => "dynamic_complete",
@@ -284,7 +290,7 @@ impl Default for KeyMap {
         let mut km = Self {
             bindings: vec![Vec::new(); ALL_ACTIONS.len()],
         };
-        km.set_str(Action::ToggleStyle, "Ctrl+Shift+M");
+        km.set_str(Action::ToggleStyle, "");
         km.set_str(Action::ToHiraganaMode, "Ctrl+j,Henkan,Hiragana_Katakana");
         km.set_str(Action::ToggleKatakana, "q");
         // Disabled `l` / `L` by default so Shift+L (`Linux`/`LINE`/`LLM`) and `la`/`ltu` work cleanly
@@ -301,6 +307,8 @@ impl Default for KeyMap {
         km.set_str(Action::Commit, "Return,Ctrl+j");
         km.set_str(Action::Cancel, "Escape,Ctrl+g");
         km.set_str(Action::UndoCommit, "Ctrl+Backspace,Ctrl+/");
+        km.set_str(Action::RetroConvert, "Ctrl+Shift+Space");
+        km.set_str(Action::JaToEnConvert, "Ctrl+e");
         km.set_str(Action::RegisterWord, "Ctrl+r");
         km.set_str(Action::PurgeWord, "X");
         km.set_str(Action::DynamicComplete, "Tab");
@@ -385,6 +393,17 @@ mod tests {
     #[test]
     fn default_keymap_and_custom_override_work() {
         let mut km = KeyMap::default();
+        let retro = KeyEvent {
+            sym: keysym::SPACE,
+            unicode: Some(' '),
+            shift: true,
+            ctrl: true,
+            alt: false,
+            super_key: false,
+            surrounding_left: None,
+        };
+        assert!(km.matches(Action::RetroConvert, &retro));
+        km.load_tsv_str("toggle_style\tCtrl+Shift+M\n");
         let mut toggle = KeyEvent::ctrl_char('M');
         toggle.shift = true;
         assert!(km.matches(Action::ToggleStyle, &toggle));

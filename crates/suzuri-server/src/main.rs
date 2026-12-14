@@ -313,6 +313,7 @@ fn main() {
     let mut colloc_override: Option<PathBuf> = None;
     let mut sem_override: Option<PathBuf> = None;
     let mut english_override: Option<PathBuf> = None;
+    let mut ja_en_override: Option<PathBuf> = None;
     let mut user_dict_path = default_user_dict_path();
     let mut history_path = default_history_path();
     let mut custom_romaji_path = default_custom_romaji_path();
@@ -330,6 +331,7 @@ fn main() {
             "--colloc" => colloc_override = Some(PathBuf::from(args.next().expect("--colloc needs path"))),
             "--sem" => sem_override = Some(PathBuf::from(args.next().expect("--sem needs path"))),
             "--english" => english_override = Some(PathBuf::from(args.next().expect("--english needs path"))),
+            "--ja-en" => ja_en_override = Some(PathBuf::from(args.next().expect("--ja-en needs path"))),
             "--user-dict" => user_dict_path = PathBuf::from(args.next().expect("--user-dict needs path")),
             "--history" => history_path = PathBuf::from(args.next().expect("--history needs path")),
             "--romaji-tsv" => {
@@ -347,7 +349,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "suzuri-server [--socket PATH] [--data-dir DIR] [--dict PATH] [--model PATH] [--freq PATH] [--colloc PATH] [--sem PATH] [--english PATH] [--user-dict PATH] [--history PATH] [--romaji-tsv PATH] [--keymap-tsv PATH] [--style skk_hybrid|standard]"
+                    "suzuri-server [--socket PATH] [--data-dir DIR] [--dict PATH] [--model PATH] [--freq PATH] [--colloc PATH] [--sem PATH] [--english PATH] [--ja-en PATH] [--user-dict PATH] [--history PATH] [--romaji-tsv PATH] [--keymap-tsv PATH] [--style skk_hybrid|standard]"
                 );
                 return;
             }
@@ -363,6 +365,8 @@ fn main() {
             resolve_artifact(
                 &roots,
                 &[
+                    "dicts/merged_v9_games.szdk",
+                    "merged_v9_games.szdk",
                     "dicts/merged_v8_modern.szdk",
                     "merged_v8_modern.szdk",
                     "dicts/merged_v8_modern.utf8.skk",
@@ -387,6 +391,8 @@ fn main() {
         resolve_artifact(
             &roots,
             &[
+                "colloc_v5.szcl",
+                "artifacts/colloc_v5.szcl",
                 "colloc_v4.szcl",
                 "artifacts/colloc_v4.szcl",
                 "colloc_v3.szcl",
@@ -409,10 +415,22 @@ fn main() {
             ],
         )
     });
+    let ja_en_path = ja_en_override.or_else(|| {
+        resolve_artifact(
+            &roots,
+            &[
+                "ja_en_v1.tsv",
+                "dicts/ja_en_v1.tsv",
+                "artifacts/ja_en_v1.tsv",
+            ],
+        )
+    });
     let model_path = model_override.or_else(|| {
         resolve_artifact(
             &roots,
             &[
+                "skk_reranker_v11.szsk",
+                "artifacts/skk_reranker_v11.szsk",
                 "skk_reranker_v10.szsk",
                 "artifacts/skk_reranker_v10.szsk",
                 "skk_reranker_v9.szsk",
@@ -454,6 +472,17 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("[suzuri-server] Warning: failed to load english {:?}: {e}", p);
+            }
+        }
+    }
+    if let Some(ref p) = ja_en_path {
+        match suzuri_skk::JaEnLexicon::load_tsv(p) {
+            Ok(lex) => {
+                eprintln!("[suzuri-server] Loaded ja_en {:?} ({} readings)", p, lex.len());
+                dict.ja_en = lex;
+            }
+            Err(e) => {
+                eprintln!("[suzuri-server] Warning: failed to load ja_en {:?}: {e}", p);
             }
         }
     }

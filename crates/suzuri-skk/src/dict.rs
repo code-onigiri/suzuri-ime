@@ -13,6 +13,7 @@ const SZDK_MAGIC: &[u8; 8] = b"SZDK0001";
 
 use crate::colloc::CollocTable;
 use crate::english::EnglishLexicon;
+use crate::ja_en::JaEnLexicon;
 use crate::freq::FreqTable;
 use crate::sem::SemTable;
 
@@ -100,6 +101,7 @@ pub struct SkkDict {
     pub colloc: CollocTable,
     pub sem: SemTable,
     pub english: EnglishLexicon,
+    pub ja_en: JaEnLexicon,
     pub total_entries: usize,
     pub extra_entries: usize,
     pub label: String,
@@ -236,6 +238,7 @@ impl SkkDict {
             colloc: CollocTable::empty(),
             sem: SemTable::empty(),
             english: EnglishLexicon::empty(),
+            ja_en: JaEnLexicon::empty(),
             total_entries,
             extra_entries: 0,
             label: path
@@ -1116,6 +1119,98 @@ impl SkkDict {
                 }
             }
         }
+
+        // 5b. 口語語尾の促音タイポ救済（例: とめっちゃた -> 止めちゃった, いっちゃた -> 行っちゃった, のんじゃた -> 飲んじゃった）
+        // 正確な読みで辞書・送り候補が 0 件のときだけ発火するため、正常入力への影響とレイテンシ増加はゼロ。
+        if allow_implicit_okuri
+            && pool.is_empty()
+            && nasi_cands.is_empty()
+            && okuri_cands.is_empty()
+            && reading.chars().count() >= 4
+            && reading.chars().all(is_hiragana)
+        {
+            for rw in colloquial_typo_rewrites(reading) {
+                for (stem, tail, skk_key) in okuri_split_candidates(&rw) {
+                    if let Some(ov) = self.overlay_ari.get(&skk_key) {
+                        for (idx, ue) in ov.iter().enumerate() {
+                            let surface = format!("{}{tail}", ue.surface);
+                            if seen.insert(&surface) {
+                                let fp = self.freq.freq_prior(&surface, &ue.surface);
+                                okuri_cands.push(Candidate {
+                                    surface,
+                                    stem: ue.surface.clone(),
+                                    okuri: Some(tail.clone()),
+                                    reading: reading.to_string(),
+                                    annotation: ue
+                                        .annotation
+                                        .clone()
+                                        .or_else(|| Some("口語補正".to_string())),
+                                    dict_prior: rank_to_prior(idx),
+                                    freq_prior: fp,
+                                    is_explicit_okuri: false,
+                                    source: if ue.is_user {
+                                        CandidateSource::UserDict
+                                    } else {
+                                        CandidateSource::SystemDict
+                                    },
+                                    kind: CandidateKind::OkuriAri,
+                                });
+                            }
+                        }
+                    }
+                    let Some(entries) = self.lookup_ari(&skk_key) else {
+                        continue;
+                    };
+                    for pass in 0..2 {
+                        for e in entries {
+                            if pass == 0 {
+                                let Some(req) = self.entry_cond_okuri(e) else {
+                                    continue;
+                                };
+                                if !tail.starts_with(req) {
+                                    continue;
+                                }
+                            } else if e.cond_len > 0 {
+                                continue;
+                            }
+                            let stem_surf = self.entry_surface(e);
+                            let ann_opt = self.entry_annotation(e);
+                            if pass == 1
+                                && annotation_conflicts_with_okuri(stem_surf, ann_opt, &tail)
+                            {
+                                continue;
+                            }
+                            if !stem_surf
+                                .chars()
+                                .any(|c| is_cjk_ideograph(c) || is_katakana(c))
+                            {
+                                continue;
+                            }
+                            let surface = format!("{stem_surf}{tail}");
+                            if seen.insert(&surface) {
+                                let stem_chars = stem.chars().count();
+                                let bonus = if stem_chars >= 2 { 0.05 } else { 0.0 };
+                                let fp = self.freq.freq_prior(&surface, stem_surf);
+                                okuri_cands.push(Candidate {
+                                    surface,
+                                    stem: stem_surf.to_string(),
+                                    okuri: Some(tail.clone()),
+                                    reading: reading.to_string(),
+                                    annotation: ann_opt
+                                        .map(String::from)
+                                        .or_else(|| Some("口語補正".to_string())),
+                                    dict_prior: (rank_to_prior(e.rank as usize) + bonus).min(1.0),
+                                    freq_prior: fp,
+                                    is_explicit_okuri: false,
+                                    source: CandidateSource::SystemDict,
+                                    kind: CandidateKind::OkuriAri,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // 厳密 SKK モードでも送りなし候補が少ない場合（例: 「つよ」->「強」等の語幹変換）は語幹単漢字を救済
         if !allow_implicit_okuri
             && nasi_cands.len() < 8
@@ -1445,10 +1540,18 @@ fn annotation_conflicts_with_okuri(
                 && (okuri.starts_with("て")
                     || okuri.starts_with("た")
                     || okuri.starts_with("ない")
+                    || okuri.starts_with("なか")
+                    || okuri.starts_with("なきゃ")
+                    || okuri.starts_with("なく")
                     || okuri.starts_with("ます")
                     || okuri.starts_with("まし")
                     || okuri.starts_with("られ")
                     || okuri.starts_with("させ")
+                    || okuri.starts_with("ちゃ")
+                    || okuri.starts_with("とく")
+                    || okuri.starts_with("とい")
+                    || okuri.starts_with("とけ")
+                    || okuri.starts_with("とこ")
                     || okuri == "よう"
                     || okuri == "ろ"
                     || okuri == "よ");
@@ -1464,12 +1567,20 @@ fn annotation_conflicts_with_okuri(
                 || okuri == "ん"
                 || okuri.starts_with("いた")
                 || okuri.starts_with("いて")
+                || okuri.starts_with("いちゃ")
+                || okuri.starts_with("いと")
                 || okuri.starts_with("いだ")
                 || okuri.starts_with("いで")
+                || okuri.starts_with("いじゃ")
+                || okuri.starts_with("いど")
                 || okuri.starts_with("った")
                 || okuri.starts_with("って")
+                || okuri.starts_with("っちゃ")
+                || okuri.starts_with("っと")
                 || okuri.starts_with("んだ")
-                || okuri.starts_with("んで");
+                || okuri.starts_with("んで")
+                || okuri.starts_with("んじゃ")
+                || okuri.starts_with("んど");
             if !is_adj_inflection
                 && !is_ichidan_inflection
                 && !is_onbin
@@ -1517,7 +1628,7 @@ pub fn okuri_split_candidates(reading: &str) -> Vec<(String, String, String)> {
     let mut results: Vec<(String, String, String)> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
-    let max_okuri_len = 6usize.min(chars.len() - 1);
+    let max_okuri_len = 8usize.min(chars.len() - 1);
     for okuri_len in 1..=max_okuri_len {
         let stem_len = chars.len() - okuri_len;
         if stem_len == 0 || stem_len > 6 {
@@ -1536,7 +1647,166 @@ pub fn okuri_split_candidates(reading: &str) -> Vec<(String, String, String)> {
     results
 }
 
-fn is_valid_verb_aux_tail(rest: &str) -> bool {
+fn colloquial_typo_rewrites(reading: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(stem) = reading.strip_suffix("っちゃた") {
+        if !stem.is_empty() {
+            // `いっちゃた` -> `いっちゃった` (五段促音便), `とめっちゃた` -> `とめちゃった` (一段/連用形)
+            out.push(format!("{stem}っちゃった"));
+            out.push(format!("{stem}ちゃった"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("っちゃて") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}っちゃって"));
+            out.push(format!("{stem}ちゃって"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("っじゃた") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}じゃった"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("っじゃて") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}じゃって"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("ちゃた") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}ちゃった"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("ちゃて") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}ちゃって"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("じゃた") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}じゃった"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("じゃて") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}じゃって"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("てっる") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}てる"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("てった") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}てた"));
+        }
+    } else if let Some(stem) = reading.strip_suffix("なっきゃ") {
+        if !stem.is_empty() {
+            out.push(format!("{stem}なきゃ"));
+        }
+    }
+    out
+}
+
+#[inline]
+fn is_chau_tail(rest: &str) -> bool {
+    matches!(
+        rest,
+        "う" | "った"
+            | "って"
+            | "えば"
+            | "わない"
+            | "わなかった"
+            | "います"
+            | "いました"
+            | "いません"
+            | "ってる"
+            | "ってた"
+            | "ってて"
+            | "ってない"
+            | "おう"
+            | "え"
+            | "い"
+    )
+}
+
+#[inline]
+fn is_te_aux_tail(rest: &str) -> bool {
+    matches!(
+        rest,
+        "" | "い"
+            | "いる"
+            | "いた"
+            | "いて"
+            | "いない"
+            | "いません"
+            | "る"
+            | "た"
+            | "て"
+            | "ない"
+            | "なかった"
+            | "ます"
+            | "ました"
+            | "ません"
+            | "れば"
+            | "お"
+            | "おく"
+            | "おいた"
+            | "おいて"
+            | "おこう"
+            | "おけ"
+            | "み"
+            | "みる"
+            | "みた"
+            | "みて"
+            | "みない"
+            | "みたい"
+            | "みよう"
+            | "く"
+            | "くる"
+            | "きた"
+            | "きて"
+            | "こない"
+            | "いく"
+            | "いった"
+            | "いって"
+            | "いかない"
+            | "しま"
+            | "しまう"
+            | "しまった"
+            | "しまって"
+            | "しまえば"
+            | "もらう"
+            | "もらった"
+            | "もらって"
+            | "もらえる"
+            | "あげる"
+            | "あげた"
+            | "あげて"
+            | "ほしい"
+            | "ほしかった"
+            | "くれ"
+            | "くれる"
+            | "くれた"
+            | "くれて"
+            | "ある"
+            | "あった"
+            | "も"
+            | "は"
+    )
+}
+
+#[inline]
+fn is_toku_tail(rest: &str) -> bool {
+    matches!(rest, "く" | "いた" | "いて" | "こう" | "け" | "かない" | "かなかった")
+}
+
+fn is_valid_verb_aux_tail_base(rest: &str) -> bool {
+    if let Some(r) = rest.strip_prefix("ちゃ") {
+        return is_chau_tail(r);
+    }
+    if let Some(r) = rest.strip_prefix('て') {
+        if is_te_aux_tail(r) {
+            return true;
+        }
+    }
+    if let Some(r) = rest.strip_prefix('と') {
+        if is_toku_tail(r) {
+            return true;
+        }
+    }
     matches!(
         rest,
         "" | "た"
@@ -1558,6 +1828,12 @@ fn is_valid_verb_aux_tail(rest: &str) -> bool {
             | "なかった"
             | "なく"
             | "なくて"
+            | "なきゃ"
+            | "なくちゃ"
+            | "ないで"
+            | "なそう"
+            | "なさそう"
+            | "んない"
             | "ます"
             | "まし"
             | "ました"
@@ -1635,9 +1911,14 @@ fn is_valid_verb_aux_tail(rest: &str) -> bool {
             | "っぱい"
             | "っぱく"
             | "っぱくて"
+            | "っぱなし"
+            | "がち"
             | "たい"
             | "たく"
+            | "たくない"
+            | "たくて"
             | "たかった"
+            | "たがる"
             | "そう"
             | "よう"
             | "ず"
@@ -1654,11 +1935,6 @@ fn is_valid_verb_aux_tail(rest: &str) -> bool {
             | "します"
             | "しました"
             | "せば"
-            | "てい"
-            | "ている"
-            | "ていた"
-            | "ていて"
-            | "てお"
             | "たり"
             | "たら"
             | "ながら"
@@ -1666,40 +1942,114 @@ fn is_valid_verb_aux_tail(rest: &str) -> bool {
             | "すぎ"
             | "すぎる"
             | "すぎた"
+            | "すぎて"
             | "やすい"
             | "やすく"
+            | "やすかった"
             | "にくい"
             | "にくく"
+            | "にくかった"
+            | "かけ"
+            | "かける"
+            | "かけた"
+            | "だす"
+            | "だした"
+            | "だして"
+            | "なおす"
+            | "なおした"
+            | "おわる"
+            | "おわった"
+            | "はじめる"
+            | "はじめた"
     )
+}
+
+fn is_valid_verb_aux_tail(rest: &str) -> bool {
+    if is_valid_verb_aux_tail_base(rest) {
+        return true;
+    }
+    // 受身・可能・使役チェーン（例: とめられなかった, たべられちゃった, とめさせちゃった）
+    for pfx in ["られ", "させ"] {
+        if let Some(r) = rest.strip_prefix(pfx)
+            && is_valid_verb_aux_tail_base(r)
+        {
+            return true;
+        }
+    }
+    for pfx in ["れ", "せ"] {
+        if let Some(r) = rest.strip_prefix(pfx)
+            && (r.starts_with("ちゃ")
+                || r.starts_with("てる")
+                || r.starts_with("てた")
+                || r.starts_with("てない")
+                || r.starts_with("とく")
+                || r.starts_with("なきゃ")
+                || r == "なかった"
+                || r == "たい")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn valid_okuri_heads(stem: &str, okuri: &str) -> Vec<char> {
     let is_iku_stem = stem == "い" || stem == "ゆ";
     let short_stem = stem.chars().count() <= 2;
 
-    // 1. 音便系（プレフィックス一致で継続形「ている/ていた」等も網羅）
+    // 1. 音便系 ＋ 口語縮約（ちゃった / じゃった / てる / とく / どく / てみる / ておく / てしまう 等）
     if okuri == "い" {
         return vec!['k', 'i', 'g', 'w', 'u'];
     }
-    if okuri.starts_with("いた") || okuri.starts_with("いて") {
-        let rest = &okuri["いた".len()..];
-        if matches!(rest, "" | "り" | "ら" | "い" | "いる" | "いた" | "いて" | "お") {
+    if let Some(rest) = okuri.strip_prefix("いた") {
+        if matches!(rest, "" | "り" | "ら") {
             return vec!['k', 'i'];
         }
     }
-    if okuri.starts_with("いだ") || okuri.starts_with("いで") {
-        let rest = &okuri["いだ".len()..];
-        if matches!(rest, "" | "り" | "ら" | "い" | "いる" | "いた" | "いて") {
+    if let Some(rest) = okuri.strip_prefix("いて") {
+        if is_te_aux_tail(rest) {
+            return vec!['k', 'i'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("いちゃ") {
+        if is_chau_tail(rest) {
+            return vec!['k', 'i'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("いと") {
+        if is_toku_tail(rest) {
+            return vec!['k', 'i'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("いだ") {
+        if matches!(rest, "" | "り" | "ら") {
             return vec!['g'];
         }
     }
-    if okuri == "っ" || okuri.starts_with("った") || okuri.starts_with("って") {
-        let rest = if okuri == "っ" {
-            ""
+    if let Some(rest) = okuri.strip_prefix("いで") {
+        if is_te_aux_tail(rest) {
+            return vec!['g'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("いじゃ") {
+        if is_chau_tail(rest) {
+            return vec!['g'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("いど") {
+        if is_toku_tail(rest) {
+            return vec!['g'];
+        }
+    }
+    if okuri == "っ" {
+        return if is_iku_stem {
+            vec!['r', 't', 'w', 'k']
         } else {
-            &okuri["った".len()..]
+            vec!['r', 't', 'w']
         };
-        if matches!(rest, "" | "り" | "ら" | "い" | "いる" | "いた" | "いて" | "お") {
+    }
+    if let Some(rest) = okuri.strip_prefix("った") {
+        if matches!(rest, "" | "り" | "ら") {
             return if is_iku_stem {
                 vec!['r', 't', 'w', 'k']
             } else {
@@ -1707,13 +2057,53 @@ fn valid_okuri_heads(stem: &str, okuri: &str) -> Vec<char> {
             };
         }
     }
-    if okuri == "ん" || okuri.starts_with("んだ") || okuri.starts_with("んで") {
-        let rest = if okuri == "ん" {
-            ""
-        } else {
-            &okuri["んだ".len()..]
-        };
-        if matches!(rest, "" | "り" | "ら" | "い" | "いる" | "いた" | "いて") {
+    if let Some(rest) = okuri.strip_prefix("って") {
+        if is_te_aux_tail(rest) {
+            return if is_iku_stem {
+                vec!['r', 't', 'w', 'k']
+            } else {
+                vec!['r', 't', 'w']
+            };
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("っちゃ") {
+        if is_chau_tail(rest) {
+            return if is_iku_stem {
+                vec!['r', 't', 'w', 'k']
+            } else {
+                vec!['r', 't', 'w']
+            };
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("っと") {
+        if is_toku_tail(rest) {
+            return if is_iku_stem {
+                vec!['r', 't', 'w', 'k']
+            } else {
+                vec!['r', 't', 'w']
+            };
+        }
+    }
+    if okuri == "ん" {
+        return vec!['m', 'b', 'n'];
+    }
+    if let Some(rest) = okuri.strip_prefix("んだ") {
+        if matches!(rest, "" | "り" | "ら") {
+            return vec!['m', 'b', 'n'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("んで") {
+        if is_te_aux_tail(rest) {
+            return vec!['m', 'b', 'n'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("んじゃ") {
+        if is_chau_tail(rest) {
+            return vec!['m', 'b', 'n'];
+        }
+    }
+    if let Some(rest) = okuri.strip_prefix("んど") {
+        if is_toku_tail(rest) {
             return vec!['m', 'b', 'n'];
         }
     }
@@ -1729,7 +2119,7 @@ fn valid_okuri_heads(stem: &str, okuri: &str) -> Vec<char> {
         _ => {}
     }
 
-    // 3. 下一段・ア行/エ段（変えた/替えた/整えた/揃えて/加えて/見えた/超える 等）
+    // 3. 下一段・ア行/エ段（変えた/替えた/整えた/揃えて/加えて/見えた/超える/変えちゃった 等）
     if let Some(rest) = okuri.strip_prefix('え')
         && is_valid_verb_aux_tail(rest)
     {
@@ -1740,27 +2130,15 @@ fn valid_okuri_heads(stem: &str, okuri: &str) -> Vec<char> {
         };
     }
 
-    // 4 & 5. 上一段短語幹（着られる/見られる/診て/似た/出た 等）＋ 行ベース生産的活用ルール
+    // 4 & 5. 上一段短語幹（着られる/見られる/診て/似た/出た/見ちゃった/見とく 等）＋ 行ベース生産的活用ルール
     let mut heads: Vec<char> = Vec::with_capacity(2);
     if short_stem
+        && !okuri.is_empty()
         && matches!(
-            okuri,
-            "た" | "て"
-                | "ない"
-                | "なかった"
-                | "ます"
-                | "ました"
-                | "られる"
-                | "られた"
-                | "られて"
-                | "られない"
-                | "させる"
-                | "させた"
-                | "させて"
-                | "させない"
-                | "よう"
-                | "たい"
+            okuri.chars().next(),
+            Some('た' | 'て' | 'な' | 'ま' | 'ら' | 'さ' | 'よ' | 'ち' | 'と')
         )
+        && is_valid_verb_aux_tail(okuri)
     {
         heads.push('r');
     }
@@ -1871,5 +2249,68 @@ mod tests {
         check("きゅうげきな", "急激な");
         check("さが", "探");
         check("たべました", "食べました");
+    }
+
+    #[test]
+    fn colloquial_verb_chains_and_sokuon_typos_work() {
+        let skk = "\
+;; okuri-ari entries.
+とm /止/留/
+たb /食/
+いk /行/
+のm /飲/
+かk /書/
+みr /見/
+およg /泳/
+はなs /話/
+";
+        let dict = SkkDict::from_str_skk(skk);
+        let check = |r: &str, expect: &str| {
+            let cs: Vec<String> = dict
+                .generate_candidates(r, None, true, 32)
+                .into_iter()
+                .map(|c| c.surface)
+                .collect();
+            assert!(cs.contains(&expect.to_string()), "{r} missing {expect}: {cs:?}");
+        };
+        // Normal colloquial chains
+        check("とめちゃった", "止めちゃった");
+        check("とめちゃう", "止めちゃう");
+        check("とめちゃってる", "止めちゃってる");
+        check("とめてる", "止めてる");
+        check("とめてた", "止めてた");
+        check("とめてない", "止めてない");
+        check("とめとく", "止めとく");
+        check("とめといた", "止めといた");
+        check("とめなきゃ", "止めなきゃ");
+        check("とめなくちゃ", "止めなくちゃ");
+        check("とめてみる", "止めてみる");
+        check("とめておく", "止めておく");
+        check("とめてしまった", "止めてしまった");
+        check("とめられなかった", "止められなかった");
+        check("たべちゃった", "食べちゃった");
+        check("たべられちゃった", "食べられちゃった");
+        check("いっちゃった", "行っちゃった");
+        check("いってる", "行ってる");
+        check("いっとく", "行っとく");
+        check("のんじゃった", "飲んじゃった");
+        check("のんでる", "飲んでる");
+        check("のんどく", "飲んどく");
+        check("かいちゃった", "書いちゃった");
+        check("かいてる", "書いてる");
+        check("かいとく", "書いとく");
+        check("およいじゃった", "泳いじゃった");
+        check("およいどく", "泳いどく");
+        check("はなしちゃった", "話しちゃった");
+        check("みちゃった", "見ちゃった");
+        check("みとく", "見とく");
+        // Sokuon typo recovery!
+        check("とめっちゃた", "止めちゃった");
+        check("とめっちゃて", "止めちゃって");
+        check("とめちゃた", "止めちゃった");
+        check("たべっちゃた", "食べちゃった");
+        check("いっちゃた", "行っちゃった");
+        check("のんじゃた", "飲んじゃった");
+        check("およいじゃた", "泳いじゃった");
     }
 }

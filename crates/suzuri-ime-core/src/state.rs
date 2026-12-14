@@ -23,7 +23,7 @@ use crate::romaji::{
     PunctStyle, RomajiBuffer, RomajiPreset, RomajiRules, ascii_to_fullwidth, hira_to_halfwidth_kata,
     hira_to_kata,
 };
-use crate::segment::{convert_segment, segment_reading};
+use crate::segment::{convert_segment, has_real_dict_entry, segment_reading};
 use crate::user_dict::UserDictStore;
 
 /// Standard X11 / Fcitx5 keysym constants used by `KeyEvent::sym`.
@@ -630,6 +630,18 @@ impl ImeSession {
             }
         }
 
+        // Post-hoc Retroactive Conversion (`Action::RetroConvert`, default `Ctrl+Shift+Space`):
+        // Recovers when the user forgot Shift and typed hiragana directly into the app!
+        if !self.is_nested
+            && matches!(self.phase, Phase::Idle)
+            && self.keymap.matches(Action::RetroConvert, ev)
+        {
+            if let Some(resp) = self.try_retro_convert(engine, ev.surrounding_left.as_deref()) {
+                return resp;
+            }
+            return self.build_response(true, String::new(), 0);
+        }
+
         match self.config.style {
             InputStyle::SkkHybrid => self.handle_skk_hybrid(engine, user_dict, ev),
             InputStyle::Standard => self.handle_standard(engine, user_dict, ev),
@@ -987,6 +999,11 @@ impl ImeSession {
             return self.skk_trigger_convert(engine, ev.surrounding_left.as_deref());
         }
 
+        // Japanese reading -> English translation (`Action::JaToEnConvert`, default `Ctrl+e`)
+        if self.keymap.matches(Action::JaToEnConvert, ev) {
+            return self.skk_trigger_ja_to_en(engine, ev.surrounding_left.as_deref());
+        }
+
         let Some(ch) = ev.unicode else {
             return self.build_response(true, String::new(), 0);
         };
@@ -1291,7 +1308,7 @@ impl ImeSession {
                     let k = c.candidate.surface.to_ascii_lowercase();
                     if let Some((_, pref)) = preferred_case.iter().find(|(ek, _)| ek == &k) {
                         if &c.candidate.surface != pref {
-                            c.total_score -= 0.55;
+                            c.total_score -= 1.20;
                         }
                     }
                 }
@@ -1345,6 +1362,248 @@ impl ImeSession {
                 }
                 if !ranked.iter().any(|x| x.candidate.surface == ec.candidate.surface) {
                     ranked.push(ec);
+                }
+            }
+        }
+
+        // 4. SKK-Hybrid OOV Rescue (zero overhead on normal dictionary hits!):
+        //    (a) Automatic trailing particle/auxiliary stripping (`▽しゃしんを` -> `写真を`, `▽とるから` -> `取るから`)
+        //    (b) Automatic 2–4 segment compound fallback (`▽にほんごにゅうりょく` -> `日本語入力`)
+        if !abbrev
+            && explicit_okuri.is_none()
+            && !romaji_broken
+            && reading.chars().count() >= 3
+            && reading.chars().all(suzuri_skk::dict::is_hiragana)
+        {
+            let has_strong_lexical = ranked.iter().any(|r| {
+                let is_fallback_ascii = r.candidate.annotation.as_deref() == Some("[英字]")
+                    && r.total_score < 0.0;
+                if is_fallback_ascii || r.candidate.source == CandidateSource::Fallback {
+                    return false;
+                }
+                if r.candidate.source == CandidateSource::EnglishDict {
+                    return r.candidate.dict_prior >= 0.45;
+                }
+                true
+            });
+            if !has_strong_lexical {
+                let allow_implicit = self.config.allow_implicit_okuri;
+                let max_fb_score = ranked
+                    .iter()
+                    .map(|r| r.total_score)
+                    .fold(0.0f32, f32::max);
+                let mut rescued: Vec<RankedCandidate> = Vec::new();
+
+                // (a) Trailing particle/auxiliary stripping (longest-first)
+                const TRAILING_PARTICLES: &[&str] = &[
+                    "でした", "ました", "ません", "から", "まで", "より", "ほど", "だけ", "しか",
+                    "ので", "のに", "けど", "って", "です", "ます", "は", "が", "を", "に", "へ",
+                    "で", "と", "も", "の", "や", "か", "よ", "ね",
+                ];
+                for &part in TRAILING_PARTICLES {
+                    if let Some(stem) = reading.strip_suffix(part) {
+                        if stem.chars().count() < 2 {
+                            continue;
+                        }
+                        let probe = engine.dict.generate_candidates(stem, None, allow_implicit, 6);
+                        if !probe
+                            .iter()
+                            .any(|c| c.source != CandidateSource::Fallback)
+                        {
+                            continue;
+                        }
+                        let stem_req = ConvertRequest {
+                            left_context: &left_ctx,
+                            global_context: &[],
+                            reading: stem,
+                            okuri: None,
+                            allow_implicit_okuri: Some(allow_implicit),
+                        };
+                        let stem_ranked = engine.convert(&stem_req);
+                        let mut added = 0usize;
+                        for (rank_idx, mut sr) in stem_ranked.into_iter().enumerate() {
+                            if sr.candidate.source == CandidateSource::Fallback {
+                                continue;
+                            }
+                            sr.candidate.surface.push_str(part);
+                            sr.candidate.okuri = Some(part.to_string());
+                            sr.candidate.reading = reading.clone();
+                            sr.total_score = max_fb_score + 6.0 - 0.15 * (rank_idx as f32);
+                            rescued.push(sr);
+                            added += 1;
+                            if added >= 8 {
+                                break;
+                            }
+                        }
+                        if added > 0 {
+                            break;
+                        }
+                    }
+                }
+
+                // (b) 2–4 segment compound fallback (`▽にほんごにゅうりょく` -> `日本語入力`)
+                if rescued.is_empty() {
+                    let segs = segment_reading(engine, &reading);
+                    if segs.len() >= 2 && segs.len() <= 4 {
+                        let mut running_left = left_ctx.clone();
+                        let mut seg_results: Vec<Vec<RankedCandidate>> = Vec::with_capacity(segs.len());
+                        let mut real_seg_count = 0usize;
+                        for s in &segs {
+                            let cands = convert_segment(engine, &running_left, s);
+                            if let Some(top) = cands.first() {
+                                if top.candidate.source != CandidateSource::Fallback {
+                                    real_seg_count += 1;
+                                }
+                                running_left.push_str(&top.candidate.surface);
+                            }
+                            seg_results.push(cands);
+                        }
+                        if real_seg_count >= 1 {
+                            let top_joined: String = seg_results
+                                .iter()
+                                .filter_map(|v| v.first())
+                                .map(|c| c.candidate.surface.as_str())
+                                .collect();
+                            if !top_joined.is_empty() && top_joined != reading {
+                                rescued.push(RankedCandidate {
+                                    candidate: suzuri_skk::Candidate {
+                                        surface: top_joined.clone(),
+                                        stem: top_joined.clone(),
+                                        okuri: None,
+                                        reading: reading.clone(),
+                                        annotation: Some("連文節".to_string()),
+                                        dict_prior: 0.95,
+                                        freq_prior: 0.0,
+                                        is_explicit_okuri: false,
+                                        source: CandidateSource::SystemDict,
+                                        kind: suzuri_skk::CandidateKind::Word,
+                                    },
+                                    total_score: max_fb_score + 5.5,
+                                    neural_score: 0.0,
+                                    history: Default::default(),
+                                });
+                                // Also provide up to 2 runner-up compound variants from segment #2 alternatives
+                                let mut alt_count = 0usize;
+                                for (si, v) in seg_results.iter().enumerate() {
+                                    if alt_count >= 2 {
+                                        break;
+                                    }
+                                    if let Some(alt) = v.get(1) {
+                                        if alt.candidate.source != CandidateSource::Fallback {
+                                            let mut joined = String::new();
+                                            for (sj, vj) in seg_results.iter().enumerate() {
+                                                let chosen = if sj == si {
+                                                    alt.candidate.surface.as_str()
+                                                } else {
+                                                    vj.first()
+                                                        .map(|c| c.candidate.surface.as_str())
+                                                        .unwrap_or("")
+                                                };
+                                                joined.push_str(chosen);
+                                            }
+                                            if !joined.is_empty()
+                                                && joined != top_joined
+                                                && joined != reading
+                                                && !rescued
+                                                    .iter()
+                                                    .any(|r| r.candidate.surface == joined)
+                                            {
+                                                alt_count += 1;
+                                                rescued.push(RankedCandidate {
+                                                    candidate: suzuri_skk::Candidate {
+                                                        surface: joined.clone(),
+                                                        stem: joined,
+                                                        okuri: None,
+                                                        reading: reading.clone(),
+                                                        annotation: Some("連文節".to_string()),
+                                                        dict_prior: 0.80,
+                                                        freq_prior: 0.0,
+                                                        is_explicit_okuri: false,
+                                                        source: CandidateSource::SystemDict,
+                                                        kind: suzuri_skk::CandidateKind::Word,
+                                                    },
+                                                    total_score: max_fb_score
+                                                        + 5.2
+                                                        - 0.2 * (alt_count as f32),
+                                                    neural_score: 0.0,
+                                                    history: Default::default(),
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for rc in rescued {
+                    if !ranked
+                        .iter()
+                        .any(|x| x.candidate.surface == rc.candidate.surface)
+                    {
+                        ranked.push(rc);
+                    }
+                }
+            }
+        }
+
+        // 4b. Katakana loanword -> English Layer-K (`▽てくのろじー` -> `テクノロジー`, `technology`, `Technology`)
+        // Unobtrusively placed cleanly behind Japanese #1 (and adapts via MRU/correction if selected!).
+        if self.config.enable_bilingual_shift
+            && !abbrev
+            && explicit_okuri.is_none()
+            && !romaji_broken
+            && !engine.dict.ja_en.is_empty()
+        {
+            let k_words = engine.dict.ja_en.lookup_katakana(&reading);
+            if !k_words.is_empty() {
+                let top_score = ranked
+                    .iter()
+                    .map(|r| r.total_score)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let base_top = if top_score.is_finite() { top_score } else { 0.0 };
+                let hist_q = engine.history.prepare_query(&reading, &left_ctx, &[]);
+                let mut rank_offset = 0usize;
+                for en in k_words.iter().take(2) {
+                    let mut forms: Vec<String> = vec![(*en).clone()];
+                    if let Some(first) = en.chars().next() {
+                        if first.is_ascii_lowercase() {
+                            let mut cap = String::with_capacity(en.len());
+                            cap.push(first.to_ascii_uppercase());
+                            cap.push_str(&en[first.len_utf8()..]);
+                            forms.push(cap);
+                        }
+                    }
+                    for surf in forms {
+                        if ranked.iter().any(|x| x.candidate.surface == surf) {
+                            continue;
+                        }
+                        let h = hist_q(&surf);
+                        let sc = base_top
+                            - 0.35
+                            - 0.15 * (rank_offset as f32)
+                            + engine.config.w_mru * h.mru_score
+                            + engine.config.w_correction * h.correction_delta;
+                        ranked.push(RankedCandidate {
+                            candidate: suzuri_skk::Candidate {
+                                surface: surf.clone(),
+                                stem: surf,
+                                okuri: None,
+                                reading: reading.clone(),
+                                annotation: Some("[英訳]".to_string()),
+                                dict_prior: 0.70,
+                                freq_prior: 0.0,
+                                is_explicit_okuri: false,
+                                source: CandidateSource::EnglishDict,
+                                kind: suzuri_skk::CandidateKind::EnglishAmbig,
+                            },
+                            total_score: sc,
+                            neural_score: sc,
+                            history: h,
+                        });
+                        rank_offset += 1;
+                    }
                 }
             }
         }
@@ -1405,6 +1664,11 @@ impl ImeSession {
         // #7 Purge current candidate from user dictionary (KeyMap customizable, default `X`)
         if self.keymap.matches(Action::PurgeWord, ev) {
             return self.purge_current_candidate(engine, user_dict);
+        }
+
+        // Switch current `▼` conversion to Japanese -> English translations (`Ctrl+e`)
+        if self.keymap.matches(Action::JaToEnConvert, ev) {
+            return self.skk_trigger_ja_to_en(engine, ev.surrounding_left.as_deref());
         }
 
         // Recursive user dictionary registration (KeyMap customizable, default `Ctrl-r`)
@@ -2308,6 +2572,178 @@ impl ImeSession {
         false
     }
 
+    /// Post-hoc retroactive conversion (`Action::RetroConvert`):
+    /// Pulls trailing committed hiragana from surrounding text (or `rolling_left`),
+    /// deletes it, enters `▽`, and triggers conversion immediately with clean left context.
+    fn try_retro_convert(
+        &mut self,
+        engine: &SuzuriSkkEngine,
+        surrounding_left: Option<&str>,
+    ) -> Option<ImeResponse> {
+        let flushed = self.direct_romaji.flush_for_convert();
+        self.direct_romaji.clear();
+        let src_left = match surrounding_left {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => self.rolling_left.clone(),
+        };
+        let mut combined = src_left.clone();
+        combined.push_str(&flushed);
+
+        let target = extract_retro_hiragana(&combined, engine)?;
+        // How many characters of `target` are already committed in the application?
+        let flushed_chars = flushed.chars().count();
+        let target_chars = target.chars().count();
+        let del_chars = target_chars.saturating_sub(flushed_chars);
+
+        // Compute left context immediately before `target`
+        let prefix_len = combined.len().saturating_sub(target.len());
+        let ctx_before = combined[..prefix_len].to_string();
+        self.rolling_left = tail_chars(&ctx_before, 80);
+        self.sticky_armed = false;
+        self.last_commit = None;
+
+        self.phase = Phase::Composing {
+            kana: target.clone(),
+            cursor_char: target_chars,
+            romaji: RomajiBuffer::new(),
+            raw_ascii: String::new(),
+            explicit_camelcase: false,
+            okuri_kana: None,
+            okuri_romaji: RomajiBuffer::new(),
+            abbrev: false,
+            completion: None,
+        };
+        let mut resp = self.skk_trigger_convert(engine, Some(&ctx_before));
+        resp.delete_surrounding_chars = del_chars;
+        if resp.aux_up.is_empty() {
+            resp.aux_up = format!("後付け変換: {target}");
+        }
+        Some(resp)
+    }
+
+    /// Japanese reading -> English translation (`Action::JaToEnConvert`, default `Ctrl+e`):
+    /// Works in both `▽` Composing and `▼` Converting, surfacing both Layer-K loanwords
+    /// (`てくのろじー` -> `technology`) and Layer-M semantic equivalents (`ぎじゅつ` -> `technology|technique|...`).
+    fn skk_trigger_ja_to_en(
+        &mut self,
+        engine: &SuzuriSkkEngine,
+        surrounding_left: Option<&str>,
+    ) -> ImeResponse {
+        let (reading, raw_ascii, abbrev, left_ctx) = match &mut self.phase {
+            Phase::Composing {
+                kana,
+                cursor_char,
+                romaji,
+                raw_ascii,
+                abbrev,
+                ..
+            } => {
+                if !*abbrev {
+                    let fl = romaji.flush_for_convert();
+                    if !fl.is_empty() {
+                        insert_at_char(kana, *cursor_char, &fl);
+                        *cursor_char += fl.chars().count();
+                    }
+                }
+                let r = kana.clone();
+                let ra = raw_ascii.clone();
+                let ab = *abbrev;
+                let lc = self.effective_left_context(surrounding_left);
+                (r, ra, ab, lc)
+            }
+            Phase::Converting {
+                orig_reading,
+                orig_raw_ascii,
+                orig_abbrev,
+                left_context,
+                ..
+            } => (
+                orig_reading.clone(),
+                orig_raw_ascii.clone(),
+                *orig_abbrev,
+                left_context.clone(),
+            ),
+            _ => return self.build_response(false, String::new(), 0),
+        };
+
+        if reading.is_empty() {
+            return self.build_response(true, String::new(), 0);
+        }
+
+        let words = engine.dict.ja_en.lookup_all(&reading);
+        if words.is_empty() {
+            self.flash_aux = format!("和英候補なし: {reading}");
+            return self.build_response(true, String::new(), 0);
+        }
+
+        let hist_q = engine.history.prepare_query(&reading, &left_ctx, &[]);
+        let mut ranked: Vec<RankedCandidate> = Vec::new();
+        let mut idx = 0usize;
+        for en in words {
+            let mut forms: Vec<String> = vec![en.to_string()];
+            if let Some(first) = en.chars().next() {
+                if first.is_ascii_lowercase() {
+                    let mut cap = String::with_capacity(en.len());
+                    cap.push(first.to_ascii_uppercase());
+                    cap.push_str(&en[first.len_utf8()..]);
+                    forms.push(cap);
+                }
+            }
+            for surf in forms {
+                if ranked.iter().any(|x| x.candidate.surface == surf) {
+                    continue;
+                }
+                let h = hist_q(&surf);
+                let sc = 10.0 - 0.25 * (idx as f32)
+                    + engine.config.w_mru * h.mru_score
+                    + engine.config.w_correction * h.correction_delta;
+                ranked.push(RankedCandidate {
+                    candidate: suzuri_skk::Candidate {
+                        surface: surf.clone(),
+                        stem: surf,
+                        okuri: None,
+                        reading: reading.clone(),
+                        annotation: Some("[和英]".to_string()),
+                        dict_prior: 0.90,
+                        freq_prior: 0.0,
+                        is_explicit_okuri: false,
+                        source: CandidateSource::EnglishDict,
+                        kind: suzuri_skk::CandidateKind::EnglishAmbig,
+                    },
+                    total_score: sc,
+                    neural_score: sc,
+                    history: h,
+                });
+                idx += 1;
+            }
+        }
+        drop(hist_q);
+        ranked.sort_by(|a, b| {
+            b.total_score
+                .partial_cmp(&a.total_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let top_pred = ranked.first().map(|r| r.candidate.surface.clone());
+        let seg = ConvertSegmentState {
+            reading: reading.clone(),
+            candidates: ranked,
+            selected: 0,
+            top_predicted: top_pred,
+        };
+        self.phase = Phase::Converting {
+            segments: vec![seg],
+            active_seg: 0,
+            explicit_okuri: None,
+            orig_reading: reading.clone(),
+            orig_raw_ascii: raw_ascii,
+            orig_abbrev: abbrev,
+            left_context: left_ctx,
+        };
+        self.flash_aux = format!("和英変換: {reading}");
+        self.build_response(true, String::new(), 0)
+    }
+
     fn handle_composing_erase(&mut self, is_delete: bool) {
         let mut should_idle = false;
         let rules = &self.romaji_rules;
@@ -2847,4 +3283,63 @@ fn tail_chars(s: &str, max_chars: usize) -> String {
     } else {
         s.chars().skip(count - max_chars).collect()
     }
+}
+
+/// Extracts the trailing hiragana run to retroactively convert when the user forgot Shift.
+/// Handles boundary particles cleanly: e.g. `今日はしゃしん` -> `"しゃしん"` (leaves `今日は` intact!),
+/// `ここでとめっちゃた` -> `"とめっちゃた"` (leaves `ここで` intact!).
+fn extract_retro_hiragana(left: &str, engine: &SuzuriSkkEngine) -> Option<String> {
+    let mut rev_chars: Vec<char> = Vec::new();
+    for ch in left.chars().rev() {
+        if suzuri_skk::dict::is_hiragana(ch) && rev_chars.len() < 20 {
+            rev_chars.push(ch);
+        } else {
+            break;
+        }
+    }
+    if rev_chars.is_empty() {
+        return None;
+    }
+    rev_chars.reverse();
+    let tail: String = rev_chars.iter().collect();
+
+    // 1. If the entire trailing hiragana run is a direct lexical hit, convert all of it
+    if has_real_dict_entry(engine, &tail) {
+        return Some(tail);
+    }
+
+    // 2. Otherwise, find the longest lexical suffix (>= 2 chars) immediately after a particle/boundary char
+    let n = rev_chars.len();
+    let is_boundary = |ch: char| {
+        matches!(
+            ch,
+            'は' | 'が' | 'を' | 'に' | 'へ' | 'で' | 'と' | 'も' | 'の' | 'や' | 'か'
+                | 'て' | 'た' | 'だ' | 'な' | 'ば' | 'し' | 'よ' | 'ね'
+        )
+    };
+    for start in 1..n.saturating_sub(1) {
+        if !is_boundary(rev_chars[start - 1]) {
+            continue;
+        }
+        let sub: String = rev_chars[start..].iter().collect();
+        if sub.chars().count() >= 2 && has_real_dict_entry(engine, &sub) {
+            return Some(sub);
+        }
+    }
+
+    // 3. Also check if skipping a leading particle leaves a phrase with a trailing particle (e.g. `はしゃしんを`)
+    for start in 1..n.saturating_sub(2) {
+        if !is_boundary(rev_chars[start - 1]) {
+            continue;
+        }
+        let sub: String = rev_chars[start..].iter().collect();
+        let segs = segment_reading(engine, &sub);
+        if segs.len() <= 2
+            && segs.first().is_some_and(|s| has_real_dict_entry(engine, s))
+        {
+            return Some(sub);
+        }
+    }
+
+    Some(tail)
 }

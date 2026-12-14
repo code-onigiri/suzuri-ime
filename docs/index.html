@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>suzuri-ime（硯 IME）</title>
-  <meta name="description" content="suzuri-ime は Linux の Fcitx5 向け日本語 IME です。SKK と通常の文節変換を切り替え、文脈に合わせて日本語と英語の候補を選べます。導入手順、応答時間の比較、学習・評価ツールを紹介します。" />
+  <meta name="description" content="suzuri-ime は Linux の Fcitx5 向け SKK 派生ハイブリッド日本語 IME です。文脈に合わせて日本語・英語・口語・ゲーム用語を 0.2ms 未満で変換し、和英変換にも対応します。" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%2314161a'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='34' font-family='serif' fill='%23f2efe8'%3E%E7%A1%AF%3C/text%3E%3C/svg%3E" />
   <style>
     :root {
@@ -355,31 +355,31 @@
 
   <main class="wrap">
     <div class="intro">
-      <h1>SKK と文節変換に対応<br />Fcitx5 向け日本語 IME</h1>
+      <h1>文脈で選ぶ SKK 派生<br />Fcitx5 向け日本語 IME</h1>
       <p class="lead">
-        <strong>suzuri-ime（硯 IME）</strong>は Linux（Wayland / X11）で使える日本語入力ソフトです。直前の文脈を手がかりに、「写真を撮る」と「責任を取る」を書き分けます。英単語も日本語と同じ操作で変換できます。
+        <strong>suzuri-ime（硯 IME）</strong>は Linux（Wayland / X11）で使える SKK 派生ハイブリッド日本語入力ソフトです。直前の文脈から「写真を撮る」と「責任を取る」を書き分け、口語語尾・促音タイポ・ゲーム用語・英単語・和英変換（<code>Ctrl+e</code>）まで 0.2 ms 未満で処理します。
       </p>
       <div class="actions">
         <a class="btn primary" href="#install">導入方法</a>
         <a class="btn" href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">GitHub</a>
-        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">リリース v1.0.0</a>
+        <a class="btn" href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0" target="_blank" rel="noopener">リリース v1.1.0</a>
       </div>
       <div class="specs">
         <div>
           <div class="spec-k">かな直接入力 · p50</div>
-          <div class="spec-v"><a href="#performance">48.7 μs</a></div>
+          <div class="spec-v"><a href="#performance">45.0 μs</a></div>
         </div>
         <div>
           <div class="spec-k">AJIMEE-SKK Test · Top-1</div>
-          <div class="spec-v">90.24%</div>
+          <div class="spec-v">90.37%</div>
         </div>
         <div>
-          <div class="spec-k">日本語辞書</div>
-          <div class="spec-v">181.7 万語</div>
+          <div class="spec-k">ゲーム・口語 · Top-1</div>
+          <div class="spec-v">98.41%</div>
         </div>
         <div>
-          <div class="spec-k">英語辞書</div>
-          <div class="spec-v">50,295 語</div>
+          <div class="spec-k">日英衝突 · Top-1</div>
+          <div class="spec-v">95.29%</div>
         </div>
       </div>
     </div>
@@ -387,10 +387,10 @@
     <section id="features">
       <h2>特徴</h2>
       <ul class="clean">
-        <li><strong>入力モードを切り替える</strong>　<code>Ctrl+Shift+M</code> で、変換区間を自分で指定する SKK ハイブリッドと、文節を自動で区切る通常 IME を切り替えます。SKK でも送り仮名を含めて一括変換できます。</li>
-        <li><strong>日本語と英語をまとめて変換する</strong>　<code>▽</code> で始めた入力では、同じモデルが日英の候補を並べます。英単語の打ち間違いの補正や、Tab キーでの補完にも対応します。</li>
-        <li><strong>変換結果を学習する</strong>　最近選んだ候補と訂正時の文脈を記憶します。<code>Ctrl+Backspace</code> で直前の確定と訂正の学習を取り消せます。学習をオフにすることもできます。</li>
-        <li><strong>キーや辞書を設定する</strong>　Qt6 の設定画面 <code>suzuri-settings</code> から、Shift 単押しでの切り替え、27 種類の操作のキー割り当て、ユーザー辞書、ローマ字入力規則を変更できます。</li>
+        <li><strong>SKK 派生ハイブリッド＋口語・後付け変換</strong>　送り仮名を含めた一括変換に加え、「とめっちゃた」→「止めちゃった」の口語・促音タイポ救済、末尾助詞ストリップ（<code>▽しゃしんを</code>→<code>写真を</code>）、Shift 押し忘れを救う後付け変換（<code>Ctrl+Shift+Space</code>）に対応します。</li>
+        <li><strong>日英シームレス変換と和英変換</strong>　<code>▽</code> モードで同じモデルが日英候補を統一評価し、英単語のタイポ補正や Tab 補完に対応。さらに <code>▽てくのろじー</code> の英語自動候補や <code>Ctrl+e</code> での意味和英変換（<code>▽ぎじゅつ</code>→<code>technology</code>）を備えます。</li>
+        <li><strong>現代語・サブカル・ゲーム文脈対応</strong>　181.7 万語の辞書と 588 万件の文脈共起により、ゲーム用語や難読固有名詞、慣用読み（<code>ふいんき</code>→<code>雰囲気</code> 等）を文脈に応じて選び分けます。</li>
+        <li><strong>キーや辞書を設定する</strong>　Qt6 の設定画面 <code>suzuri-settings</code> から、Shift 単押しでの切り替え、全アクションのキー割り当て、ユーザー辞書、ローマ字入力規則を変更できます。</li>
       </ul>
     </section>
 
@@ -432,6 +432,24 @@
               <td><strong>GitHub</strong> / <strong>TypeScript</strong></td>
             </tr>
             <tr>
+              <td>口語・促音タイポ</td>
+              <td>間違えて配信を</td>
+              <td><code>▽とめっちゃた</code></td>
+              <td><strong>止めちゃった</strong></td>
+            </tr>
+            <tr>
+              <td>和英変換（<code>Ctrl+e</code>）</td>
+              <td>最新の / （任意）</td>
+              <td><code>▽てくのろじー</code> / <code>▽ぎじゅつ</code></td>
+              <td><strong>technology</strong></td>
+            </tr>
+            <tr>
+              <td>ゲーム文脈</td>
+              <td>モンハンで使う / FF14 の固定で</td>
+              <td><code>▽たち</code> / <code>▽れいしき</code></td>
+              <td><strong>太刀</strong> / <strong>零式</strong></td>
+            </tr>
+            <tr>
               <td>難読・固有名詞</td>
               <td>音楽的同位体の</td>
               <td><code>▽かふ</code></td>
@@ -466,8 +484,8 @@
     </section>
 
     <section id="benchmarks">
-      <h2>変換精度と推論時間（v1.0.0）</h2>
-      <p class="summary">リリース時の測定結果です。Top-1 は第 1 候補が正解だった割合、Top-3 は上位 3 件に正解が含まれた割合です。推論時間にはデーモンとの通信を含みません。</p>
+      <h2>変換精度と推論時間（v1.1.0）</h2>
+      <p class="summary">v1.1.0 リリース時の測定結果です。Top-1 は第 1 候補が正解だった割合、Top-3 は上位 3 件に正解が含まれた割合です。推論時間にはデーモンとの通信を含みません。</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -486,67 +504,76 @@
               <td>AJIMEE-SKK Test（最終テスト）</td>
               <td class="num">748</td>
               <td class="num">99.73%</td>
-              <td class="num">90.24%</td>
-              <td class="num">98.80%</td>
-              <td class="num">39.1 μs</td>
-              <td class="num">0.194 ms</td>
+              <td class="num">90.37%</td>
+              <td class="num">98.53%</td>
+              <td class="num">46.6 μs</td>
+              <td class="num">0.173 ms</td>
             </tr>
             <tr>
               <td>AJIMEE-SKK Dev</td>
               <td class="num">1,652</td>
               <td class="num">99.27%</td>
-              <td class="num">88.50%</td>
-              <td class="num">98.06%</td>
-              <td class="num">29.7 μs</td>
-              <td class="num">0.114 ms</td>
+              <td class="num">88.56%</td>
+              <td class="num">98.18%</td>
+              <td class="num">31.5 μs</td>
+              <td class="num">0.125 ms</td>
             </tr>
             <tr>
               <td>AJIMEE-SKK Legacy v1</td>
               <td class="num">1,172</td>
               <td class="num">99.40%</td>
-              <td class="num">88.57%</td>
-              <td class="num">97.87%</td>
-              <td class="num">29.2 μs</td>
-              <td class="num">0.129 ms</td>
+              <td class="num">88.05%</td>
+              <td class="num">97.70%</td>
+              <td class="num">31.3 μs</td>
+              <td class="num">0.133 ms</td>
             </tr>
             <tr>
               <td>Modern Proper v1（最新語・固有名詞）</td>
               <td class="num">60</td>
               <td class="num">100.00%</td>
-              <td class="num">96.67%</td>
+              <td class="num">95.00%</td>
               <td class="num">100.00%</td>
-              <td class="num">17.2 μs</td>
-              <td class="num">0.030 ms</td>
+              <td class="num">21.7 μs</td>
+              <td class="num">0.040 ms</td>
             </tr>
             <tr>
               <td>Broad Subculture v1（ボカロ・難読）</td>
               <td class="num">100</td>
               <td class="num">99.00%</td>
-              <td class="num">97.00%</td>
+              <td class="num">98.00%</td>
               <td class="num">99.00%</td>
-              <td class="num">19.0 μs</td>
-              <td class="num">0.180 ms</td>
+              <td class="num">23.7 μs</td>
+              <td class="num">0.059 ms</td>
+            </tr>
+            <tr>
+              <td>Games &amp; Colloquial v1（ゲーム・口語・タイポ）</td>
+              <td class="num">126</td>
+              <td class="num">100.00%</td>
+              <td class="num">98.41%</td>
+              <td class="num">99.21%</td>
+              <td class="num">31.7 μs</td>
+              <td class="num">0.132 ms</td>
             </tr>
             <tr>
               <td>Bilingual Collision v1（日英衝突＋タイポ）</td>
               <td class="num">170</td>
               <td class="num">—</td>
-              <td class="num">92.94%</td>
-              <td class="num">97.06%</td>
-              <td class="num">25.3 μs</td>
-              <td class="num">0.083 ms</td>
+              <td class="num">95.29%</td>
+              <td class="num">98.82%</td>
+              <td class="num">49.4 μs</td>
+              <td class="num">0.155 ms</td>
             </tr>
           </tbody>
         </table>
       </div>
       <p class="note">
-        計測条件: x86_64 Linux・CPU 1 スレッド（AVX2+FMA）・<code>skk_reranker_v10.szsk</code> + <code>merged_v8_modern.szdk</code> + <code>colloc_v4.szcl</code> + <code>sem_ruri_v1.szsm</code> + <code>english_v1.tsv</code>。
+        計測条件: x86_64 Linux・CPU 1 スレッド（AVX2+FMA）・<code>skk_reranker_v11.szsk</code> + <code>merged_v9_games.szdk</code> + <code>colloc_v5.szcl</code> + <code>sem_ruri_v1.szsm</code> + <code>english_v1.tsv</code> + <code>ja_en_v1.tsv</code>。
       </p>
     </section>
 
     <section id="install">
       <h2>導入方法</h2>
-      <p class="summary">以下の手順では、最新版のソースと v1.0.0 の辞書・モデルを使います。IME を使うだけなら、学習・評価用の <code>suzuri-skk</code> リポジトリを別途取得する必要はありません。</p>
+      <p class="summary">以下の手順では、最新版のソースと v1.1.0 の辞書・モデルを使います。IME を使うだけなら、学習・評価用の <code>suzuri-skk</code> リポジトリを別途取得する必要はありません。</p>
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="nixos" type="button">NixOS Flake</button>
         <button class="tab" data-tab="linux" type="button">非 NixOS Linux</button>
@@ -561,7 +588,7 @@ inputs.suzuri-ime = {
   inputs.nixpkgs.follows = "nixpkgs";
 };
 
-# configuration.nix（辞書・モデル v1.0.0 は自動取得されます）
+# configuration.nix（辞書・モデル v1.1.0 は自動取得されます）
 { inputs, ... }: {
   imports = [ inputs.suzuri-ime.nixosModules.suzuri ];
 
@@ -583,9 +610,9 @@ inputs.suzuri-ime = {
       <div class="panel" id="panel-linux">
         <div class="codebox">
           <button class="copy" data-copy="c-linux" type="button">Copy</button>
-          <pre id="c-linux"># 1. 辞書・モデル（約 177 MB）を取得
+          <pre id="c-linux"># 1. 辞書・モデル（約 161 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
-curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.0.0/suzuri-data-v1.0.0.tar.zst \
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.1.0/suzuri-data-v1.1.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
 # 2. デーモン・Fcitx5 アドオン・Qt6 設定 GUI をビルド
@@ -618,7 +645,7 @@ cmake --build suzuri-settings/build -j &amp;&amp; sudo cmake --install suzuri-se
       <div class="foot-links">
         <a href="https://github.com/code-onigiri/suzuri-ime" target="_blank" rel="noopener">suzuri-ime</a>
         <a href="https://github.com/code-onigiri/suzuri-skk" target="_blank" rel="noopener">suzuri-skk</a>
-        <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/code-onigiri/AJIMEE-SKK" target="_blank" rel="noopener">AJIMEE-SKK</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
         <a href="https://github.com/code-onigiri/suzuri-ime/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>

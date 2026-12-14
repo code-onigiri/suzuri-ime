@@ -135,7 +135,6 @@ struct ActionMeta {
 };
 
 constexpr ActionMeta kActions[] = {
-    {"toggle_style", "入力スタイル切替 (SKK派生 ⇔ 通常IME)", "Ctrl+Shift+M"},
     {"to_hiragana_mode", "ひらがなモードへ復帰", "Ctrl+j,Henkan,Hiragana_Katakana"},
     {"toggle_katakana", "カタカナ切替 / ▽カナ確定", "q"},
     {"mode_latin", "半角英数モードへ切替 (基本タブでON時のみ)", "Eisu_toggle"},
@@ -150,13 +149,11 @@ constexpr ActionMeta kActions[] = {
     {"commit", "確定", "Return,Ctrl+j"},
     {"cancel", "キャンセル", "Escape,Ctrl+g"},
     {"undo_commit", "直前の確定を取り消し＆再変換", "Ctrl+Backspace,Ctrl+/"},
+    {"retro_convert", "Shift 押し忘れの後付け変換（直前のひらがなを変換）", "Ctrl+Shift+Space"},
+    {"ja_to_en_convert", "日本語の読み → 英語へ変換（和英変換）", "Ctrl+e"},
     {"register_word", "再帰ユーザー辞書登録を開始", "Ctrl+r"},
     {"purge_word", "ユーザー辞書から候補を削除", "X"},
     {"dynamic_complete", "動的補完を実行 (オプトイン)", "Tab"},
-    {"shrink_segment", "文節を1文字短くする (通常IME)", "Shift+Left"},
-    {"grow_segment", "文節を1文字長くする (通常IME)", "Shift+Right"},
-    {"prev_segment", "左の文節へ移動 (通常IME)", "Left"},
-    {"next_segment", "右の文節へ移動 (通常IME)", "Right"},
     {"fn_hiragana", "ひらがな即時確定", "F6"},
     {"fn_katakana", "カタカナ即時確定", "F7"},
     {"fn_halfwidth_kata", "半角カタカナ即時確定", "F8"},
@@ -354,13 +351,8 @@ private:
         auto *w = new QWidget();
         auto *vbox = new QVBoxLayout(w);
 
-        auto *modeBox = new QGroupBox("入力スタイル・初期モード", w);
+        auto *modeBox = new QGroupBox("入力モード・基本動作（SKK派生ハイブリッド）", w);
         auto *mForm = new QFormLayout(modeBox);
-
-        styleCombo_ = new QComboBox(modeBox);
-        styleCombo_->addItem("SKK派生ハイブリッド（送りなし一括＋SKK送り）", "SkkHybrid");
-        styleCombo_->addItem("通常IME風（常時未確定＋自動文節分割）", "Standard");
-        mForm->addRow("既定の入力スタイル:", styleCombo_);
 
         initialModeCombo_ = new QComboBox(modeBox);
         initialModeCombo_->addItem("ひらがな (あ)", "Hiragana");
@@ -390,7 +382,6 @@ private:
         shiftTapActionCombo_->addItem("無効（何もしない）", "None");
         shiftTapActionCombo_->addItem("Fcitx5 の suzuri ⇔ keyboard-jp (ja) を切替", "ToggleSuzuriAndJp");
         shiftTapActionCombo_->addItem("Suzuri 内の ひらがな (あ) ⇔ 半角英数 (A) を切替", "ToggleLatinMode");
-        shiftTapActionCombo_->addItem("SKK派生 ⇔ 通常IME スタイルを切替", "ToggleInputStyle");
         sForm->addRow("単発 Shift タップ（押してすぐ離す）:", shiftTapActionCombo_);
 
         shiftTapSideCombo_ = new QComboBox(shiftBox);
@@ -942,7 +933,6 @@ private:
     }
 
     void resetSettingsToDefaults() {
-        setComboByData(styleCombo_, "SkkHybrid");
         setComboByData(initialModeCombo_, "Hiragana");
         setComboByData(shiftTapActionCombo_, "None");
         setComboByData(shiftTapSideCombo_, "Both");
@@ -984,7 +974,6 @@ private:
         auto getBool = [&](const QString &k, bool def) {
             return kv.contains(k) ? (kv[k] == "True") : def;
         };
-        if (kv.contains("InputStyle")) setComboByData(styleCombo_, kv["InputStyle"]);
         if (kv.contains("InitialMode")) setComboByData(initialModeCombo_, kv["InitialMode"]);
         if (kv.contains("ShiftAction")) setComboByData(shiftActionCombo_, kv["ShiftAction"]);
         if (kv.contains("ShiftTapAction")) setComboByData(shiftTapActionCombo_, kv["ShiftTapAction"]);
@@ -1023,7 +1012,7 @@ private:
 
     void saveAndApplyGeneralSettings() {
         auto boolIni = [](bool b) -> QString { return b ? "True" : "False"; };
-        const QString styleIni = styleCombo_->currentData().toString();
+        const QString styleIni = "SkkHybrid";
         const QString initModeIni = initialModeCombo_->currentData().toString();
         const QString shiftActIni = shiftActionCombo_->currentData().toString();
         const QString shiftTapIni = shiftTapActionCombo_->currentData().toString();
@@ -1310,7 +1299,6 @@ private:
     QLabel *statusBadge_ = nullptr;
     QTabWidget *tabs_ = nullptr;
 
-    QComboBox *styleCombo_ = nullptr;
     QComboBox *initialModeCombo_ = nullptr;
     QComboBox *shiftActionCombo_ = nullptr;
     QComboBox *shiftTapActionCombo_ = nullptr;

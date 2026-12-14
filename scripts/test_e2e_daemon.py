@@ -389,12 +389,75 @@ def main() -> None:
             assert r_tl2["mode_label"] == "あ", r_tl2
             print("[OK] #13 Custom keymap.tsv live reload + custom_select_chars + toggle_latin RPC verified")
 
+            # 10. v1.1 Features: Colloquial verbs + Sokuon typos + Particles + Compound + RetroConvert + Ja->En + Gaming!
+            keymap_file.write_text("", encoding="utf-8")
+            cli.call({"op": "reload_dict"})
+            cli.call({"op": "config", "sid": sid, "select_keys": "digits", "custom_select_chars": ""})
+
+            for ctx, raw, expected in [
+                ("間違えて配信を", "Tomettyata", "止めちゃった"),
+                ("うっかり録画を", "Tomechatta", "止めちゃった"),
+                ("今日はここで作業を", "Tometoku", "止めとく"),
+                ("さっきスーパーに", "Ittyata", "行っちゃった"),
+                ("夜遅くにコーヒーを", "Nonjata", "飲んじゃった"),
+                ("美しい", "Shashinwo", "写真を"),
+                ("写真を", "Torukara", "撮るから"),
+                ("責任を", "Torukara", "取るから"),
+                ("快適な", "Nihongonyuuryoku", "日本語入力"),
+                ("モンハンで愛用している", "Tachi", "太刀"),
+                ("FF14の固定で攻略する", "Reishiki", "零式"),
+                ("エルデンリングの主人公の", "Asebito", "褪せ人"),
+                ("ポケモン対戦で振る", "Doryokuchi", "努力値"),
+                ("このゲームの独特な", "Fuinki", "雰囲気"),
+                ("物理エンジンの", "Shumire-shon", "シミュレーション"),
+            ]:
+                cli.call({"op": "focus_in", "sid": sid, "surrounding": ctx})
+                for ch in raw:
+                    timed(cli.send_char, sid, ch)
+                rv = timed(cli.send_special, sid, KEY_SPACE)
+                vtop = [c["surface"] for c in rv["candidates"]]
+                assert vtop[0] == expected, f"v1.1 '{ctx}'+▽{raw}: expected {expected}, got {vtop[:5]}"
+                cli.send_special(sid, KEY_ESCAPE)
+                cli.send_special(sid, KEY_ESCAPE)
+                print(f"[OK] v1.1 '{ctx}'+▽{raw} -> {vtop[0]} ({rv['latency_us']} us)")
+
+            # RetroConvert (`Ctrl+Shift+Space`)
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": "今日はしゃしん"})
+            r_ret = cli.send_special(sid, KEY_SPACE, ctrl=True, shift=True)
+            assert r_ret["delete_surrounding_chars"] == 4, r_ret
+            assert r_ret["candidates"][0]["surface"] == "写真", r_ret["candidates"][:3]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+            print("[OK] v1.1 RetroConvert (Ctrl+Shift+Space) '今日はしゃしん' -> del=4, 写真 verified")
+
+            # Layer K katakana loanword -> English (`Tekunoroji-` + Space)
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": "最新の"})
+            for ch in "Tekunoroji-":
+                cli.send_char(sid, ch)
+            rk_en = cli.send_special(sid, KEY_SPACE)
+            k_surfs = [c["surface"] for c in rk_en["candidates"]]
+            assert "technology" in k_surfs[:4], k_surfs[:6]
+            cli.send_special(sid, KEY_ESCAPE)
+            cli.send_special(sid, KEY_ESCAPE)
+
+            # Layer M semantic Ja->En (`Gijutsu` + Ctrl+e, `Settei` + Ctrl+e)
+            for raw, expected in [("Gijutsu", "technology"), ("Settei", "settings")]:
+                cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
+                for ch in raw:
+                    cli.send_char(sid, ch)
+                rm_en = cli.send_special(sid, ord("e"), ctrl=True, unicode="e")
+                m_surfs = [c["surface"] for c in rm_en["candidates"]]
+                assert m_surfs[0] == expected, f"{raw}+Ctrl+e: expected {expected}, got {m_surfs[:5]}"
+                cli.send_special(sid, KEY_ESCAPE)
+                cli.send_special(sid, KEY_ESCAPE)
+            print("[OK] v1.1 Ja->En Layer-K (てくのろじー->technology) & Layer-M Ctrl+e (ぎじゅつ->technology, せってい->settings) verified")
+
             cli.close()
             latencies_us.sort()
             p50 = latencies_us[len(latencies_us) // 2]
             p99 = latencies_us[int(len(latencies_us) * 0.99)]
             print(
-                f"\nALL 12 FEATURES + MELTYPE BILINGUAL E2E TESTS PASSED! "
+                f"\nALL v1.1 FEATURES + MELTYPE BILINGUAL + GAMING + JA->EN E2E TESTS PASSED! "
                 f"IPC RTT: p50={p50:.1f} us, p99={p99:.1f} us ({p99/1000:.3f} ms)"
             )
         finally:

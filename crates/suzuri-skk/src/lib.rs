@@ -7,6 +7,7 @@ pub mod english;
 pub mod features;
 pub mod freq;
 pub mod history;
+pub mod ja_en;
 pub mod model;
 pub mod sem;
 pub mod simd;
@@ -17,6 +18,7 @@ pub use engine::{ConvertRequest, EngineConfig, RankedCandidate, SuzuriSkkEngine}
 pub use english::{EnglishEntry, EnglishLexicon};
 pub use freq::FreqTable;
 pub use history::{HistorySignals, SessionHistory};
+pub use ja_en::{JaEnEntry, JaEnLexicon};
 pub use model::{
     NeuralReranker, is_canonical_or_mixed_case, left_has_ascii_cue, left_has_katakana_cue,
 };

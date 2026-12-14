@@ -1,23 +1,23 @@
 # suzuri-ime（硯 IME）
 
-> **超低遅延ニューラル文脈かな漢字変換エンジン `suzuri-skk` を搭載した、SKK 派生ハイブリッド／通常 IME 両対応の Fcitx5 日本語インプットメソッド**
+> **超低遅延ニューラル文脈かな漢字変換エンジン `suzuri-skk` を搭載した、SKK 派生ハイブリッド＋日英シームレス変換対応の Fcitx5 日本語インプットメソッド**
 
 [![Homepage](https://img.shields.io/badge/Homepage-suzuri--ime-e04838.svg)](https://code-onigiri.github.io/suzuri-ime/)
 [![CI](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml/badge.svg)](https://github.com/code-onigiri/suzuri-ime/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen.svg)](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/Release-v1.1.0-brightgreen.svg)](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust: Zero Dependencies](https://img.shields.io/badge/Rust-zero%20external%20crates-orange.svg)](#アーキテクチャ)
 [![NixOS Flake](https://img.shields.io/badge/NixOS-Flake%20%26%20Module-5277C3.svg)](#方法-1-nixos-flakenixosmodulessuzuri推奨)
 
-**suzuri-ime** は、SKK の「変換区間を明示するストレスフリーさ」と、通常 IME の「送り仮名を考えずに左文脈から一発変換できる快適さ」、さらに **Meltype 風の日英シームレス変換** を 1 つに統合した Linux (Wayland / X11) 向け Fcitx5 IME です。
+**suzuri-ime** は、SKK の「変換区間を明示するストレスフリーさ」と、送り仮名・口語語尾・末尾助詞・連文節まで左文脈から一発変換できる快適さ、さらに **Meltype 風の日英シームレス変換** と **和英変換（`Ctrl+e`）** を 1 つに統合した Linux (Wayland / X11) 向け Fcitx5 IME です。
 
-| 項目 | 仕様・実測値 |
+| 項目 | 仕様・実測値（v1.1.0） |
 | --- | --- |
-| **推論レイテンシ** | p99 **≤ 0.194 ms**（公式テスト p50 **39.1 μs**・日英衝突 p99 **0.083 ms**） |
-| **IPC 往復遅延 (RTT)** | p50 **~50 μs** / p99 **< 0.4 ms**（Unix ドメインソケット） |
-| **変換精度（Top-1）** | **AJIMEE-SKK Test 90.24%（Top-3 98.80%）** / 現代固有名詞 **96.67%** / サブカル・難読 **97.00%** / **日英衝突 92.94%** |
-| **収録辞書規模** | 日本語 **1,817,227 語** (`.szdk`) ＋ **英語 50,295 語＋535 技術表記** (`english_v1.tsv`) ＋ **587.8 万共起** (`colloc_v4.szcl`) |
-| **デーモン起動時間** | 約 **300–350 ms**（常駐 1 回のみ、外部 Rust クレート依存ゼロ） |
+| **推論レイテンシ** | p99 **≤ 0.173 ms**（AJIMEE-SKK Test p50 **46.6 μs**・日英衝突 p99 **0.155 ms**・ゲーム/口語 p99 **0.132 ms**） |
+| **IPC 往復遅延 (RTT)** | p50 **45.0 μs**（Unix ドメインソケット） |
+| **変換精度（Top-1）** | **AJIMEE-SKK Test 90.37%** / **ゲーム・口語 98.41%**（口語・促音タイポ 100%） / **サブカル 98.00%** / **日英衝突 95.29%** |
+| **収録辞書規模** | 日本語 **1,817,373 語** (`.szdk`) ＋ **英語 50,295 語** (`english_v1.tsv`) ＋ **和英 41,793 読み** (`ja_en_v1.tsv`) ＋ **588.0 万共起** (`colloc_v5.szcl`) |
+| **デーモン起動時間** | 約 **350–400 ms**（常駐 1 回のみ、外部 Rust クレート依存ゼロ） |
 | **設定 GUI** | ネイティブ **Qt6 アプリ (`suzuri-settings`)**（7 タブ・キーキャプチャ・ライブ反映） |
 
 ---
@@ -33,16 +33,18 @@
 - [設定・データファイル一覧](#設定データファイル一覧)
 - [開発・テスト・CLI オプション](#開発テストcli-オプション)
 - [同梱データ（`suzuri-data`）](#同梱データsuzuri-data)
-- [ベンチマーク結果（v1.0.0 公式計測）](#ベンチマーク結果v100-公式計測)
+- [ベンチマーク結果（v1.1.0 公式計測）](#ベンチマーク結果v110-公式計測)
 - [関連プロジェクト・ライセンス](#関連プロジェクトライセンス)
 
 ---
 
 ## 主な特徴
 
-- **2 つの入力スタイルを実行時切替（既定 `Ctrl+Shift+M`）**
-  - **SKK 派生ハイブリッド (`SkkHybrid`)**: `Shift+英字` または Sticky Shift `;` で `▽` を開始し、送り仮名を含めたまま `Space` で一括文脈変換（従来の明示送り `▽と*る` も併用可能）。
-  - **通常 IME 風 (`Standard`)**: シフトなしで未確定入力に入り、長文は自動で複数文節分割。左文節の候補変更に合わせて後続文節をリアルタイムに再リランクします。
+- **SKK 派生ハイブリッド特化＋口語・後付け変換・和英変換（v1.1.0）**
+  - **送りなし一括変換＋口語語尾＆促音タイポ救済**: `▽とる` → `撮る`/`取る` に加え、`▽とめちゃった`・`▽とめっちゃた` → `止めちゃった`、`▽とめとく` → `止めとく`、`▽いっちゃた` → `行っちゃった` まで自然に変換。
+  - **末尾助詞ストリップ＆連文節補完**: 辞書にない複合語でも `▽しゃしんを` → `写真を`、`▽にほんごにゅうりょく` → `日本語入力` へ自動フォールバック。
+  - **Shift 押し忘れの後付け変換 (`Ctrl+Shift+Space`)**: そのまま確定してしまったひらがな（例: `今日はしゃしん`）の直前で押すと、直前の読みだけを消して即座に文脈変換（`写真`）に入ります。
+  - **日本語読み → 英語変換 (`ja_en_v1.tsv`)**: `▽てくのろじー` で `テクノロジー` と一緒に `technology` が候補に出るほか、`▽ぎじゅつ` + `Ctrl+e` で `technology` / `technique` へ直接和英変換できます。
 - **Meltype 風の日英シームレス変換（`▽` モード限定・v10 統一 NN リランカー）**
   - 日本語候補と英語候補（50,295 語の頻度付き英語辞書＋535 語の技術・ブランド正規表記）を **`SZSK0009` (v10) ニューラルリランカーで同一スコア空間に統一評価**。
   - `「試合は完全に」+Make → 負け` vs `「Makefileを実行する」+Make → make`、`「深い」+Ai → 愛` vs `「生成」+Ai → AI`、`「日本」+Go → 語` vs `「並行処理が得意な」+Go → Go` のような日英衝突語を左文脈から自動判別します。
@@ -96,7 +98,7 @@
 
 ### 方法 1: NixOS Flake（`nixosModules.suzuri`・推奨）
 
-辞書・ニューラルモデル一式（`suzuri-data`、約 177 MB）は GitHub Releases (`v1.0.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
+辞書・ニューラルモデル一式（`suzuri-data`、約 161 MiB）は GitHub Releases (`v1.1.0`) から自動取得されるため、手動配置は不要です。`services.hazkey` など他の Fcitx5 IME ともそのまま並存できます。
 
 1. `flake.nix` の `inputs` に追加:
 
@@ -177,7 +179,7 @@ fcitx5-configtool   # 「Suzuri」を追加して利用開始
 ```bash
 # 1. 辞書・モデルデータ（約 177 MB）を取得
 mkdir -p ~/.local/share/suzuri-ime
-curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.0.0/suzuri-data-v1.0.0.tar.zst \
+curl -L https://github.com/code-onigiri/suzuri-ime/releases/download/v1.1.0/suzuri-data-v1.1.0.tar.zst \
   | tar --zstd -xf - -C ~/.local/share/suzuri-ime
 
 # 2. Pure-Rust デーモン＆シミュレータをビルド（外部クレート依存なし）
@@ -386,32 +388,34 @@ suzuri-server
 
 ## 同梱データ（`suzuri-data`）
 
-GitHub Releases ([v1.0.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.0.0)) で配布している `suzuri-data-v1.0.0.tar.zst`（約 177 MiB）には以下が同梱されています（データ出典・ライセンス一覧は [NOTICE](NOTICE) を参照）。
+GitHub Releases ([v1.1.0](https://github.com/code-onigiri/suzuri-ime/releases/tag/v1.1.0)) で配布している `suzuri-data-v1.1.0.tar.zst`（約 161 MiB）には以下が同梱されています（データ出典・ライセンス一覧は [NOTICE](NOTICE) を参照）。
 
 | ファイル | 内容 |
 | --- | --- |
-| `merged_v8_modern.szdk` | **1,817,227 語**の高速バイナリ SKK 辞書（現代語・固有名詞・技術語・サブカル/ボカロ難読語強化版） |
+| `merged_v9_games.szdk` | **1,817,373 語**の高速バイナリ SKK 辞書（現代語・ゲーム用語・慣用読み・サブカル/ボカロ難読語強化版） |
 | `english_v1.tsv` | **50,295 語**の頻度付き英語辞書＋**535 語**の正規技術・ブランド表記（前方補完＆1-Edit タイポ補正用） |
-| `colloc_v4.szcl` | **587.8 万ペア**の文脈共起テーブル（日英バイリンガル共起強化版） |
-| `skk_reranker_v10.szsk` | **`SZSK0009` 日英統一ニューラル文脈リランカー重み**（52 次元 Fusion） |
+| `ja_en_v1.tsv` | **41,793 読み**の和英辞書（カタカナ外来語→英語自動候補 ＋ `Ctrl+e` 意味和英変換、JMdict CC BY-SA 4.0 由来） |
+| `colloc_v5.szcl` | **588.0 万ペア**の文脈共起テーブル（日英バイリンガル＋ゲーム文脈共起強化版） |
+| `skk_reranker_v11.szsk` | **`SZSK0009` 日英・口語・ゲーム統一ニューラル文脈リランカー重み**（52 次元 Fusion） |
 | `ngram_v7.szng` | N-gram 頻度統計テーブル |
 | `sem_ruri_v1.szsm` | Ruri-v3 64 次元 INT8 量子化意味ベクトルテーブル |
 | `NOTICE` | 同梱データセット・辞書・学習元モデルの帰属・ライセンス表記 |
 
 ---
 
-## ベンチマーク結果（v1.0.0 公式計測）
+## ベンチマーク結果（v1.1.0 公式計測）
 
-CPU 1 スレッド（AVX2+FMA）・`skk_reranker_v10.szsk` + `merged_v8_modern.szdk` + `colloc_v4.szcl` + `sem_ruri_v1.szsm` + `english_v1.tsv` での計測値です。
+CPU 1 スレッド（AVX2+FMA）・`skk_reranker_v11.szsk` + `merged_v9_games.szdk` + `colloc_v5.szcl` + `sem_ruri_v1.szsm` + `english_v1.tsv` での計測値です。
 
 | ベンチマーク | 問数 | 辞書 Oracle | **Top-1** | **Top-3** | p50 | **p99** |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AJIMEE-SKK Test（公式最終テスト）** | 748 | 99.73% | **90.24%** | **98.80%** | 39.1 μs | **0.194 ms** |
-| **AJIMEE-SKK Dev** | 1,652 | 99.27% | **88.50%** | **98.06%** | 29.7 μs | **0.114 ms** |
-| **AJIMEE-SKK Legacy v1** | 1,172 | 99.40% | **88.57%** | **97.87%** | 29.2 μs | **0.129 ms** |
-| **Modern Proper v1（最新語・固有名詞）** | 60 | 100.00% | **96.67%** | **100.00%** | 17.2 μs | **0.030 ms** |
-| **Broad Subculture v1（ボカロ・難読等）** | 100 | 99.00% | **97.00%** | **99.00%** | 19.0 μs | **0.180 ms** |
-| **Bilingual Collision v1（日英衝突＋タイポ）** | 170 | — | **92.94%** | **97.06%** | 25.3 μs | **0.083 ms** |
+| **AJIMEE-SKK Test（公式最終テスト）** | 748 | 99.73% | **90.37%** | **98.53%** | 46.6 μs | **0.173 ms** |
+| **AJIMEE-SKK Dev** | 1,652 | 99.27% | **88.56%** | **98.18%** | 31.5 μs | **0.125 ms** |
+| **AJIMEE-SKK Legacy v1** | 1,172 | 99.40% | **88.05%** | **97.70%** | 31.3 μs | **0.133 ms** |
+| **Modern Proper v1（最新語・固有名詞）** | 60 | 100.00% | **95.00%** | **100.00%** | 21.7 μs | **0.040 ms** |
+| **Broad Subculture v1（ボカロ・難読等）** | 100 | 99.00% | **98.00%** | **99.00%** | 23.7 μs | **0.059 ms** |
+| **Games & Colloquial v1（ゲーム・口語・促音タイポ）** | 126 | 100.00% | **98.41%** | **99.21%** | 31.7 μs | **0.132 ms** |
+| **Bilingual Collision v1（日英衝突＋タイポ）** | 170 | — | **95.29%** | **98.82%** | 49.4 μs | **0.155 ms** |
 
 ---
 
