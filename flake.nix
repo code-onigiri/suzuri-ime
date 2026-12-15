@@ -23,7 +23,7 @@
         in rec {
           suzuri-server = pkgs.stdenv.mkDerivation {
             pname = "suzuri-server";
-            version = "1.2.0";
+            version = "1.2.1";
             src = rustSrc;
 
             nativeBuildInputs = [
@@ -57,7 +57,7 @@
 
           fcitx5-suzuri = pkgs.stdenv.mkDerivation {
             pname = "fcitx5-suzuri";
-            version = "1.2.0";
+            version = "1.2.1";
             src = ./fcitx5-suzuri;
 
             nativeBuildInputs = [
@@ -77,7 +77,7 @@
 
           suzuri-settings = pkgs.stdenv.mkDerivation {
             pname = "suzuri-settings";
-            version = "1.2.0";
+            version = "1.2.1";
             src = ./suzuri-settings;
 
             nativeBuildInputs = [

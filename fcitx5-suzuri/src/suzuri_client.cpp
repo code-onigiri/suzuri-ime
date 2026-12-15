@@ -10,6 +10,7 @@
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace suzuri {
 
@@ -48,13 +49,33 @@ std::string SuzuriClient::resolveSocketPath() const {
     if (const char *rt = std::getenv("XDG_RUNTIME_DIR"); rt && *rt) {
         return std::string(rt) + "/suzuri-ime.sock";
     }
-    return "/tmp/suzuri-ime.sock";
+    return "/tmp/suzuri-ime-" + std::to_string(static_cast<unsigned long>(::getuid())) +
+           "/suzuri-ime.sock";
 }
 
 bool SuzuriClient::trySpawnServer() {
     if (!autoStart_ || serverCmd_.empty()) {
         return false;
     }
+    // Parse whitespace-separated argv directly (never invoke `/bin/sh -c`!)
+    // so crafted `ServerCommand` entries cannot execute shell metacharacters.
+    std::vector<std::string> tokens;
+    {
+        std::istringstream iss(serverCmd_);
+        std::string tok;
+        while (iss >> tok) {
+            for (unsigned char c : tok) {
+                if (c < 0x20 || c == 0x7f) {
+                    return false;
+                }
+            }
+            tokens.push_back(std::move(tok));
+        }
+    }
+    if (tokens.empty()) {
+        return false;
+    }
+
     const int64_t now = nowMs();
     if (now - lastSpawnAttemptMs_ < 5000) {
         return false;
@@ -66,7 +87,13 @@ bool SuzuriClient::trySpawnServer() {
         ::setsid();
         pid_t pid2 = ::fork();
         if (pid2 == 0) {
-            ::execlp("/bin/sh", "sh", "-c", serverCmd_.c_str(), static_cast<char *>(nullptr));
+            std::vector<char *> argv;
+            argv.reserve(tokens.size() + 1);
+            for (auto &t : tokens) {
+                argv.push_back(t.data());
+            }
+            argv.push_back(nullptr);
+            ::execvp(argv[0], argv.data());
             ::_exit(127);
         }
         ::_exit(0);

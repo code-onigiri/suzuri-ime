@@ -1,10 +1,45 @@
 //! Persistent UTF-8 SKK user dictionary (`~/.local/share/suzuri-ime/user_dict.utf8.skk`).
 
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use suzuri_skk::{SessionHistory, SkkDict};
+
+fn write_private_atomic(path: &Path, tmp_ext: &str, content: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                // Restrict `suzuri-ime` private data directory to owner-only (0700).
+                if parent.file_name().and_then(|n| n.to_str()) == Some("suzuri-ime") {
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
+            }
+        }
+    }
+    let tmp = path.with_extension(tmp_ext);
+    let mut opts = OpenOptions::new();
+    opts.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    }
+    f.write_all(content.as_bytes())?;
+    f.flush()?;
+    drop(f);
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
 
 /// Resolve default data directory (`$XDG_DATA_HOME/suzuri-ime` or `~/.local/share/suzuri-ime`).
 pub fn default_user_data_dir() -> PathBuf {
@@ -50,15 +85,8 @@ impl HistoryStore {
     }
 
     pub fn save(&self, history: &mut SessionHistory) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
-        }
-        let tmp = self.path.with_extension("tsv.tmp");
         let serialized = history.serialize_tsv();
-        fs::write(&tmp, serialized)?;
-        fs::rename(&tmp, &self.path)?;
+        write_private_atomic(&self.path, "tsv.tmp", &serialized)?;
         history.mark_persisted();
         Ok(())
     }
@@ -174,9 +202,7 @@ impl UserDictStore {
             }
             out.push('\n');
         }
-        let tmp = self.path.with_extension("skk.tmp");
-        fs::write(&tmp, out)?;
-        fs::rename(&tmp, &self.path)?;
+        write_private_atomic(&self.path, "skk.tmp", &out)?;
         Ok(())
     }
 }

@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "suzuri-ime-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "suzuri-skk",
 ]
 
 [[package]]
 name = "suzuri-server"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "suzuri-ime-core",
  "suzuri-skk",
@@ -19,4 +19,4 @@ dependencies = [
 
 [[package]]
 name = "suzuri-skk"
-version = "1.2.0"
+version = "1.2.1"

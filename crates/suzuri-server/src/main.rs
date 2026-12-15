@@ -6,12 +6,119 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const MAX_ACTIVE_CLIENTS: usize = 32;
+const MAX_LINE_BYTES: usize = 64 * 1024;
+const MAX_SESSIONS: usize = 256;
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct LinuxUcred {
+    pid: i32,
+    uid: u32,
+    gid: u32,
+}
+
+unsafe extern "C" {
+    fn getuid() -> u32;
+    fn umask(mask: u32) -> u32;
+    #[cfg(target_os = "linux")]
+    fn getsockopt(
+        sockfd: i32,
+        level: i32,
+        optname: i32,
+        optval: *mut std::ffi::c_void,
+        optlen: *mut u32,
+    ) -> i32;
+}
+
+fn current_uid() -> u32 {
+    unsafe { getuid() }
+}
+
+#[cfg(target_os = "linux")]
+fn verify_peer_uid(stream: &UnixStream, expected_uid: u32) -> bool {
+    const SOL_SOCKET: i32 = 1;
+    const SO_PEERCRED: i32 = 17;
+    let mut cred = LinuxUcred {
+        pid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
+    };
+    let mut len = std::mem::size_of::<LinuxUcred>() as u32;
+    let rc = unsafe {
+        getsockopt(
+            stream.as_raw_fd(),
+            SOL_SOCKET,
+            SO_PEERCRED,
+            (&mut cred as *mut LinuxUcred).cast(),
+            &mut len,
+        )
+    };
+    rc == 0 && len as usize == std::mem::size_of::<LinuxUcred>() && cred.uid == expected_uid
+}
+
+#[cfg(not(target_os = "linux"))]
+fn verify_peer_uid(_stream: &UnixStream, _expected_uid: u32) -> bool {
+    true
+}
+
+struct ClientSlotGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ClientSlotGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn read_line_limited(
+    reader: &mut BufReader<UnixStream>,
+    out: &mut String,
+    max_bytes: usize,
+) -> std::io::Result<Option<usize>> {
+    out.clear();
+    let mut buf: Vec<u8> = Vec::with_capacity(256);
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(Some(0));
+            }
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = nl_pos + 1;
+            if buf.len() + take > max_bytes {
+                reader.consume(take);
+                return Ok(None);
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        if buf.len() + available.len() > max_bytes {
+            return Ok(None);
+        }
+        let len = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+    let s = String::from_utf8(buf)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid utf-8"))?;
+    let n = s.len();
+    *out = s;
+    Ok(Some(n))
+}
 
 use suzuri_ime_core::{
     HistoryStore, ImeConfig, ImeSession, InputStyle, KeyMap, UserDictStore,
@@ -43,6 +150,11 @@ impl ServerState {
 
     fn session_mut(&mut self, sid: u64) -> &mut ImeSession {
         if !self.sessions.contains_key(&sid) {
+            if self.sessions.len() >= MAX_SESSIONS {
+                if let Some(&evict_id) = self.sessions.keys().next() {
+                    self.sessions.remove(&evict_id);
+                }
+            }
             let s = self.new_session();
             self.sessions.insert(sid, s);
         }
@@ -108,6 +220,11 @@ impl ServerState {
             }
             Request::Key { sid, event } => {
                 if !self.sessions.contains_key(&sid) {
+                    if self.sessions.len() >= MAX_SESSIONS {
+                        if let Some(&evict_id) = self.sessions.keys().next() {
+                            self.sessions.remove(&evict_id);
+                        }
+                    }
                     let s = self.new_session();
                     self.sessions.insert(sid, s);
                 }
@@ -119,6 +236,11 @@ impl ServerState {
             }
             Request::Select { sid, index } => {
                 if !self.sessions.contains_key(&sid) {
+                    if self.sessions.len() >= MAX_SESSIONS {
+                        if let Some(&evict_id) = self.sessions.keys().next() {
+                            self.sessions.remove(&evict_id);
+                        }
+                    }
                     let s = self.new_session();
                     self.sessions.insert(sid, s);
                 }
@@ -218,7 +340,7 @@ fn default_socket_path() -> PathBuf {
             return PathBuf::from(rt).join("suzuri-ime.sock");
         }
     }
-    PathBuf::from("/tmp/suzuri-ime.sock")
+    PathBuf::from(format!("/tmp/suzuri-ime-{}/suzuri-ime.sock", current_uid()))
 }
 
 fn first_existing(candidates: &[PathBuf]) -> Option<PathBuf> {
@@ -270,7 +392,8 @@ fn resolve_artifact(roots: &[PathBuf], rels: &[&str]) -> Option<PathBuf> {
     first_existing(&cands)
 }
 
-fn handle_client(stream: UnixStream, state: Arc<Mutex<ServerState>>) {
+fn handle_client(stream: UnixStream, state: Arc<Mutex<ServerState>>, _guard: ClientSlotGuard) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let Ok(read_stream) = stream.try_clone() else {
         return;
     };
@@ -279,10 +402,16 @@ fn handle_client(stream: UnixStream, state: Arc<Mutex<ServerState>>) {
     let mut line = String::new();
 
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(_) => {
+        match read_line_limited(&mut reader, &mut line, MAX_LINE_BYTES) {
+            Ok(Some(0)) => break,
+            Ok(None) => {
+                let mut err = encode_error("request line exceeds maximum allowed size");
+                err.push('\n');
+                let _ = writer.write_all(err.as_bytes());
+                let _ = writer.flush();
+                break;
+            }
+            Ok(Some(_)) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -557,19 +686,54 @@ fn main() {
         t0.elapsed().as_secs_f64() * 1000.0
     );
 
+    let my_uid = current_uid();
     if let Some(parent) = socket_path.parent() {
         if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
+            if let Ok(meta) = fs::symlink_metadata(parent) {
+                if meta.file_type().is_symlink() {
+                    panic!("refusing to bind socket inside symlink directory {:?}", parent);
+                }
+                if parent
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("suzuri-ime-"))
+                {
+                    if meta.uid() != my_uid {
+                        panic!(
+                            "refusing to use socket directory {:?} owned by uid {} (expected {})",
+                            parent,
+                            meta.uid(),
+                            my_uid
+                        );
+                    }
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
+            } else {
+                fs::create_dir_all(parent)
+                    .unwrap_or_else(|e| panic!("failed to create socket dir {:?}: {e}", parent));
+                let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
         }
     }
-    if socket_path.exists() {
-        let _ = fs::remove_file(&socket_path);
+    if let Ok(meta) = fs::symlink_metadata(&socket_path) {
+        if meta.file_type().is_socket() {
+            let _ = fs::remove_file(&socket_path);
+        } else {
+            panic!(
+                "refusing to overwrite non-socket file at {:?}",
+                socket_path
+            );
+        }
     }
 
-    let listener = UnixListener::bind(&socket_path)
-        .unwrap_or_else(|e| panic!("failed to bind Unix socket {:?}: {e}", socket_path));
+    // Bind with umask 0077 so the socket is created as 0600 atomically (no bind->chmod TOCTOU).
+    let prev_umask = unsafe { umask(0o077) };
+    let bind_res = UnixListener::bind(&socket_path);
+    unsafe { umask(prev_umask) };
+    let listener =
+        bind_res.unwrap_or_else(|e| panic!("failed to bind Unix socket {:?}: {e}", socket_path));
     let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
-    eprintln!("[suzuri-server] Listening on {:?}", socket_path);
+    eprintln!("[suzuri-server] Listening on {:?} (uid={})", socket_path, my_uid);
 
     let state = Arc::new(Mutex::new(ServerState {
         engine,
@@ -586,11 +750,25 @@ fn main() {
         sessions: HashMap::new(),
     }));
 
+    let active_clients = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
+                if !verify_peer_uid(&s, my_uid) {
+                    eprintln!("[suzuri-server] Rejected connection from mismatched UID");
+                    continue;
+                }
+                let prev = active_clients.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_ACTIVE_CLIENTS {
+                    active_clients.fetch_sub(1, Ordering::AcqRel);
+                    eprintln!("[suzuri-server] Rejected connection: client limit reached");
+                    continue;
+                }
+                let guard = ClientSlotGuard {
+                    counter: Arc::clone(&active_clients),
+                };
                 let st = Arc::clone(&state);
-                thread::spawn(move || handle_client(s, st));
+                thread::spawn(move || handle_client(s, st, guard));
             }
             Err(e) => {
                 eprintln!("[suzuri-server] accept error: {e}");

@@ -32,6 +32,7 @@
 #include <QWidget>
 
 #include <cstdlib>
+#include <unistd.h>
 
 namespace {
 
@@ -42,7 +43,8 @@ QString resolveSocketPath() {
     if (const char *rt = std::getenv("XDG_RUNTIME_DIR"); rt && *rt) {
         return QString::fromUtf8(rt) + "/suzuri-ime.sock";
     }
-    return "/tmp/suzuri-ime.sock";
+    return QString("/tmp/suzuri-ime-%1/suzuri-ime.sock")
+        .arg(static_cast<qulonglong>(::getuid()));
 }
 
 QString xdgConfigHome() {
@@ -121,6 +123,7 @@ bool writeSimpleIni(const QString &path, const QList<QPair<QString, QString>> &i
     if (!f.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
         return false;
     }
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     QTextStream out(&f);
     for (const auto &p : items) {
         out << p.first << "=" << p.second << "\n";
@@ -900,6 +903,7 @@ private:
             if (notify) QMessageBox::warning(this, "保存エラー", "keymap.tsv の保存に失敗しました");
             return;
         }
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         QTextStream out(&f);
         out << "# suzuri-ime custom keymap (action<TAB>Key1,Key2,...)\n";
         for (int r = 0; r < kmTable_->rowCount(); ++r) {
@@ -1209,6 +1213,7 @@ private:
             QMessageBox::warning(this, "保存エラー", "ユーザー辞書の書き込みに失敗しました");
             return;
         }
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
         QTextStream out(&f);
         out << ";; suzuri-ime user dictionary (UTF-8 SKK)\n;; okuri-nasi entries.\n";
         for (const auto &g : grouped) {

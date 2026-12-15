@@ -141,7 +141,13 @@ uint64_t SuzuriEngine::sessionId(fcitx::InputContext *ic) {
 }
 
 std::string SuzuriEngine::extractSurroundingLeft(fcitx::InputContext *ic) {
-    if (!ic->capabilityFlags().test(fcitx::CapabilityFlag::SurroundingText)) {
+    if (!ic) {
+        return {};
+    }
+    const auto caps = ic->capabilityFlags();
+    if (caps.test(fcitx::CapabilityFlag::Password) ||
+        caps.test(fcitx::CapabilityFlag::Sensitive) ||
+        !caps.test(fcitx::CapabilityFlag::SurroundingText)) {
         return {};
     }
     const auto &st = ic->surroundingText();
@@ -397,6 +403,15 @@ void SuzuriEngine::selectCandidate(fcitx::InputContext *ic, int index) {
 
 void SuzuriEngine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &keyEvent) {
     auto *ic = keyEvent.inputContext();
+    if (!ic) {
+        return;
+    }
+    // Never intercept, buffer, send to daemon, or learn from password / sensitive fields!
+    const auto caps = ic->capabilityFlags();
+    if (caps.test(fcitx::CapabilityFlag::Password) ||
+        caps.test(fcitx::CapabilityFlag::Sensitive)) {
+        return;
+    }
     auto *state = ic->propertyFor(&factory_);
     const auto key = keyEvent.rawKey();
     const auto rawSym = key.sym();

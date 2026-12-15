@@ -106,10 +106,23 @@ impl NeuralReranker {
         let d_syn = read_u32(&mut r)? as usize;
         let d_fuse_hidden = read_u32(&mut r)? as usize;
 
-        if d_ctx > MAX_STACK_D || d_sem + d_syn > MAX_STACK_D || d_q_hidden > 256 || d_fuse_hidden > 128 {
+        const MAX_BUCKETS: usize = 4_194_304;
+        if ctx_buckets == 0
+            || cand_buckets == 0
+            || ctx_buckets > MAX_BUCKETS
+            || cand_buckets > MAX_BUCKETS
+            || d_ctx == 0
+            || d_sem == 0
+            || d_q_hidden == 0
+            || d_fuse_hidden == 0
+            || d_ctx > MAX_STACK_D
+            || d_sem + d_syn > MAX_STACK_D
+            || d_q_hidden > 256
+            || d_fuse_hidden > 128
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "SZSK0006 dims exceed stack buffer limits",
+                "SZSK header dimensions exceed safety bounds",
             ));
         }
 

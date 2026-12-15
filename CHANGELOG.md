@@ -2,6 +2,22 @@
 
 All notable changes to `suzuri-ime` are documented in this file.
 
+## [1.2.1] - 2026-12-15
+
+Security & privacy hardening release (zero impact on inference latency or accuracy; uses the existing `suzuri-data-v1.2.0.tar.zst` data bundle).
+
+### Security & Privacy Fixes
+- **Eliminated `/bin/sh -c` execution in `fcitx5-suzuri`** (`suzuri_client.cpp`): `trySpawnServer()` now parses `ServerCommand` into an argv array and invokes `execvp` directly (rejecting control characters), preventing shell command injection via `suzuri.conf`.
+- **Password / Sensitive field bypass** (`suzuri_engine.cpp`): Added `CapabilityFlag::Password` and `CapabilityFlag::Sensitive` checks to `keyEvent()` and `extractSurroundingLeft()`, ensuring password/secret fields are never intercepted, transmitted over IPC, or learned into history.
+- **Hardened Unix socket creation & peer verification** (`suzuri-server`):
+  - Replaced shared `/tmp/suzuri-ime.sock` fallback with UID-scoped `/tmp/suzuri-ime-<uid>/suzuri-ime.sock` (`0700` directory, symlink & owner verification).
+  - Eliminated `bind()` → `chmod(0600)` TOCTOU race via `umask(0077)` around `UnixListener::bind`, and refused to delete non-socket paths.
+  - Added Linux `SO_PEERCRED` peer UID verification on every accepted Unix socket connection.
+- **Private `0600` file permissions** (`user_dict.rs`, `suzuri-settings`): `history.tsv`, `user_dict.utf8.skk`, `keymap.tsv`, and `suzuri.conf` are written atomically with mode `0600` (and `~/.local/share/suzuri-ime` set to `0700`).
+- **Local DoS & binary loader bounds** (`suzuri-server`, `dict.rs`, `model.rs`):
+  - Bounded IPC request lines to 64 KiB, concurrent clients to 32, write timeouts to 5s, and tracked sessions to 256.
+  - Added upper-bound validation to `SZDK0001` and `SZSK` binary headers prior to memory allocation.
+
 ## [1.2.0] - 2026-12-14
 
 Added full **Emoji & Kaomoji** conversion support with zero regression on Japanese accuracy or latency.

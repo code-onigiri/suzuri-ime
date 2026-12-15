@@ -495,6 +495,22 @@ def main() -> None:
             cli.send_special(sid, KEY_ESCAPE)
             print("[OK] v1.2 Emoji & Kaomoji (▽ねこ->猫+🐱+(=^・^=), ▽かおもじ, /fire->🔥, Ctrl+Shift+E) verified")
 
+            # 12. v1.2.1 Security hardening checks (0600 perms + >64KiB DoS rejection!)
+            import stat
+            assert stat.S_IMODE(sock_path.stat().st_mode) == 0o600, oct(sock_path.stat().st_mode)
+            assert stat.S_IMODE(history_file.stat().st_mode) == 0o600, oct(history_file.stat().st_mode)
+            assert stat.S_IMODE(user_dict.stat().st_mode) == 0o600, oct(user_dict.stat().st_mode)
+
+            bad_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            bad_sock.settimeout(2.0)
+            bad_sock.connect(str(sock_path))
+            bad_sock.sendall(b"x" * (70 * 1024))
+            bad_reply = bad_sock.recv(1024).decode("utf-8", errors="ignore")
+            bad_sock.close()
+            assert "exceeds maximum" in bad_reply, repr(bad_reply)
+            assert cli.call({"op": "ping"})["ok"]
+            print("[OK] v1.2.1 Security hardening (0600 socket/history/user_dict + 64KiB line cap) verified")
+
             cli.close()
             latencies_us.sort()
             p50 = latencies_us[len(latencies_us) // 2]

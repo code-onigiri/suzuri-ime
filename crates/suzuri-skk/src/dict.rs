@@ -178,7 +178,7 @@ impl SkkDict {
         let mut b8 = [0u8; 8];
         let mut b4 = [0u8; 4];
         r.read_exact(&mut b8)?;
-        let blob_len = u64::from_le_bytes(b8) as usize;
+        let blob_len_u64 = u64::from_le_bytes(b8);
         r.read_exact(&mut b4)?;
         let n_ak = u32::from_le_bytes(b4) as usize;
         r.read_exact(&mut b4)?;
@@ -187,6 +187,22 @@ impl SkkDict {
         let n_nk = u32::from_le_bytes(b4) as usize;
         r.read_exact(&mut b4)?;
         let n_ne = u32::from_le_bytes(b4) as usize;
+
+        const MAX_SZDK_BLOB: u64 = 512 * 1024 * 1024;
+        const MAX_SZDK_KEYS: usize = 10_000_000;
+        const MAX_SZDK_ENTRIES: usize = 20_000_000;
+        if blob_len_u64 > MAX_SZDK_BLOB
+            || n_ak > MAX_SZDK_KEYS
+            || n_nk > MAX_SZDK_KEYS
+            || n_ae > MAX_SZDK_ENTRIES
+            || n_ne > MAX_SZDK_ENTRIES
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SZDK0001 header counts exceed safety bounds",
+            ));
+        }
+        let blob_len = blob_len_u64 as usize;
 
         let mut text_blob = vec![0u8; blob_len];
         r.read_exact(&mut text_blob)?;
