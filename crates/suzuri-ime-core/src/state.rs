@@ -309,6 +309,8 @@ pub struct ImeSession {
     rolling_left: String,
     flash_aux: String,
     last_commit: Option<LastCommitInfo>,
+    /// `last_commit` was recorded by the key event being handled.
+    undo_recorded: bool,
     /// True when this session runs inside a recursive dictionary registration.
     is_nested: bool,
 }
@@ -331,6 +333,7 @@ impl ImeSession {
             rolling_left: String::new(),
             flash_aux: String::new(),
             last_commit: None,
+            undo_recorded: false,
             is_nested: false,
         }
     }
@@ -528,13 +531,15 @@ impl ImeSession {
         user_dict: Option<&mut UserDictStore>,
         ev: &KeyEvent,
     ) -> ImeResponse {
+        self.undo_recorded = false;
         let resp = self.dispatch_key(engine, user_dict, ev);
         // Text committed after the undo target (raw kana, symbols, ...) makes it unreachable.
         if !resp.commit.is_empty()
-            && self
-                .last_commit
-                .as_ref()
-                .is_some_and(|last| !resp.commit.ends_with(&last.committed_surface))
+            && !(self.undo_recorded
+                && self
+                    .last_commit
+                    .as_ref()
+                    .is_some_and(|last| resp.commit.ends_with(&last.committed_surface)))
         {
             self.last_commit = None;
         }
@@ -3314,6 +3319,7 @@ impl ImeSession {
             }
         }
         if !committed.is_empty() && !self.is_nested {
+            self.undo_recorded = true;
             self.last_commit = Some(LastCommitInfo {
                 committed_surface: committed.clone(),
                 reading: orig_reading,

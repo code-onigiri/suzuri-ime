@@ -250,6 +250,25 @@ ai /AI/
     }
 
     #[test]
+    fn undo_is_dropped_by_later_commit_ending_with_the_same_text() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+        let mut keys: Vec<KeyEvent> = "/ai".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::SPACE));
+        keys.push(KeyEvent::special(keysym::RETURN));
+        assert_eq!(type_keys(&mut sess, &mut engine, &keys).0, "AI");
+        let learned = engine.history.serialize_tsv();
+
+        let mut raw: Vec<KeyEvent> = "/xAI".chars().map(KeyEvent::char_key).collect();
+        raw.push(KeyEvent::special(keysym::RETURN));
+        assert_eq!(type_keys(&mut sess, &mut engine, &raw).0, "xAI");
+
+        let r = sess.handle_key(&mut engine, None, &ctrl_backspace(None));
+        assert_eq!(r.delete_surrounding_chars, 0);
+        assert_eq!(engine.history.serialize_tsv(), learned);
+    }
+
+    #[test]
     fn recursive_user_dict_registration_and_purge() {
         let mut engine = test_engine();
         let mut sess = ImeSession::new(ImeConfig::default());
