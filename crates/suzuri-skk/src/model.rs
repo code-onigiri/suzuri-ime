@@ -14,7 +14,7 @@ use std::path::Path;
 use crate::colloc::CollocScore;
 use crate::dict::{Candidate, CandidateKind, CandidateSource};
 use crate::features::{
-    KanjiReuseCache, NUM_CTX_SLOTS, extract_candidate_features_stack,
+    KanjiReuseCache, LeftMorphFeatures, NUM_CTX_SLOTS, extract_candidate_features_stack,
     extract_query_features_stack, is_hiragana_only, is_kanji_only, is_katakana_only,
     is_symbol_only,
 };
@@ -27,7 +27,9 @@ const MAGIC_V6: &[u8; 8] = b"SZSK0006";
 const MAGIC_V7: &[u8; 8] = b"SZSK0007";
 const MAGIC_V8: &[u8; 8] = b"SZSK0008";
 const MAGIC_V9: &[u8; 8] = b"SZSK0009";
-pub const FUSION_IN_DIM: usize = 52;
+const MAGIC_V10: &[u8; 8] = b"SZSK0010";
+const LEGACY_FUSION_IN_DIM: usize = 52;
+pub const FUSION_IN_DIM: usize = 64;
 const MAX_STACK_D: usize = 128;
 pub(crate) const MAX_STACK_K: usize = 64;
 
@@ -41,6 +43,7 @@ pub struct NeuralReranker {
     pub d_syn: usize,
     pub d_fuse_hidden: usize,
     pub bilingual_aware: bool,
+    rich_left_context: bool,
 
     ctx_emb_q: Vec<i8>,
     ctx_emb_scale: Vec<f32>,
@@ -67,7 +70,7 @@ pub struct NeuralReranker {
     film_w: Vec<f32>,
     film_b: Vec<f32>,
 
-    /// 38次元 Residual Fusion (`skip + MLP(38 -> d_fuse_hidden -> 1)`)
+    /// Residual Fusion (`skip + MLP(fuse_in -> d_fuse_hidden -> 1)`)
     f_skip: [f32; FUSION_IN_DIM],
     f_w1: Vec<f32>,
     f_b1: Vec<f32>,
@@ -78,12 +81,16 @@ pub struct NeuralReranker {
 impl NeuralReranker {
     pub fn load(path: &Path) -> io::Result<Self> {
         let f = File::open(path)?;
-        let mut r = BufReader::new(f);
+        Self::read_model(BufReader::new(f))
+    }
 
+    fn read_model(mut r: impl Read) -> io::Result<Self> {
         let mut magic = [0u8; 8];
         r.read_exact(&mut magic)?;
-        let file_fuse_in = if &magic == MAGIC_V9 {
-            52usize
+        let file_fuse_in = if &magic == MAGIC_V10 {
+            FUSION_IN_DIM
+        } else if &magic == MAGIC_V9 {
+            LEGACY_FUSION_IN_DIM
         } else if &magic == MAGIC_V8 {
             46usize
         } else if &magic == MAGIC_V7 {
@@ -93,10 +100,12 @@ impl NeuralReranker {
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("invalid SZSK0006/0007/0008/0009 magic: {:?}", magic),
+                format!("invalid SZSK0006/0007/0008/0009/0010 magic: {:?}", magic),
             ));
         };
-        let bilingual_aware = &magic == MAGIC_V9;
+        let bilingual_aware = &magic == MAGIC_V9 || &magic == MAGIC_V10;
+        let rich_left_context = &magic == MAGIC_V10;
+        let fuse_in = if rich_left_context { FUSION_IN_DIM } else { LEGACY_FUSION_IN_DIM };
 
         let ctx_buckets = read_u32(&mut r)? as usize;
         let cand_buckets = read_u32(&mut r)? as usize;
@@ -157,12 +166,12 @@ impl NeuralReranker {
         f_skip[..file_fuse_in].copy_from_slice(&f_skip_vec);
 
         let raw_f_w1 = read_f32_vec(&mut r, d_fuse_hidden * file_fuse_in)?;
-        let f_w1 = if file_fuse_in == FUSION_IN_DIM {
+        let f_w1 = if file_fuse_in == fuse_in {
             raw_f_w1
         } else {
-            let mut padded = vec![0.0f32; d_fuse_hidden * FUSION_IN_DIM];
+            let mut padded = vec![0.0f32; d_fuse_hidden * fuse_in];
             for row in 0..d_fuse_hidden {
-                padded[row * FUSION_IN_DIM..row * FUSION_IN_DIM + file_fuse_in]
+                padded[row * fuse_in..row * fuse_in + file_fuse_in]
                     .copy_from_slice(&raw_f_w1[row * file_fuse_in..(row + 1) * file_fuse_in]);
             }
             padded
@@ -180,6 +189,7 @@ impl NeuralReranker {
             d_syn,
             d_fuse_hidden,
             bilingual_aware,
+            rich_left_context,
             ctx_emb_q,
             ctx_emb_scale,
             ctx_sal,
@@ -263,6 +273,8 @@ impl NeuralReranker {
             okuri,
             self.ctx_buckets,
         );
+        let left_morph = self.rich_left_context.then(|| LeftMorphFeatures::new(left_context));
+        let fuse_in = if self.rich_left_context { FUSION_IN_DIM } else { LEGACY_FUSION_IN_DIM };
 
         let mut slot_vecs = [[0.0f32; MAX_STACK_D]; NUM_CTX_SLOTS];
         let mut slot_nonempty = [false; NUM_CTX_SLOTS];
@@ -479,7 +491,8 @@ impl NeuralReranker {
                 (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             };
 
-            let feat = [
+            let mut feat = [0.0; FUSION_IN_DIM];
+            feat[..LEGACY_FUSION_IN_DIM].copy_from_slice(&[
                 // 0..12: Neural Bi-Encoder + FiLM 8-Slot Cross-Match + Sibling Contrasts
                 s_sem[i],
                 s_syn[i],
@@ -541,10 +554,14 @@ impl NeuralReranker {
                 en_f3,
                 en_f4,
                 en_f5,
-            ];
+            ]);
+            if let Some(left_morph) = &left_morph {
+                feat[LEGACY_FUSION_IN_DIM..].copy_from_slice(&left_morph.candidate_features(cand));
+            }
+            let feat = &feat[..fuse_in];
 
-            let skip = dot_f32(&self.f_skip, &feat);
-            linear_relu(&self.f_w1, &self.f_b1, &feat, &mut f_hid[..self.d_fuse_hidden]);
+            let skip = dot_f32(&self.f_skip[..fuse_in], feat);
+            linear_relu(&self.f_w1, &self.f_b1, feat, &mut f_hid[..self.d_fuse_hidden]);
             let out = skip + dot_f32(&self.f_w2, &f_hid[..self.d_fuse_hidden]) + self.f_b2;
             scores.push(out);
         }
@@ -655,4 +672,57 @@ fn read_f32_vec<R: Read>(r: &mut R, len: usize) -> io::Result<Vec<f32>> {
         out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model_bytes(magic: &[u8; 8], width: usize) -> Vec<u8> {
+        let mut bytes = magic.to_vec();
+        for dim in [1u32, 1, 1, 1, 1, 1, 2] {
+            bytes.extend(dim.to_le_bytes());
+        }
+        // Two embedding tables and the float weights before fusion.
+        bytes.extend([0; 1 + 8 + 2 + 4 + 20 * 4]);
+        for weight in [1.0f32, 2.0, 3.0] {
+            for _ in 0..width {
+                bytes.extend(weight.to_le_bytes());
+            }
+        }
+        bytes.extend([0; 5 * 4]);
+        bytes
+    }
+
+    #[test]
+    fn loads_new_and_legacy_fusion_widths() {
+        for (magic, width) in [
+            (MAGIC_V6, 38),
+            (MAGIC_V7, 40),
+            (MAGIC_V8, 46),
+            (MAGIC_V9, 52),
+            (MAGIC_V10, 64),
+        ] {
+            let model = NeuralReranker::read_model(model_bytes(magic, width).as_slice()).unwrap();
+            assert_eq!(model.bilingual_aware, width >= 52);
+            assert_eq!(model.rich_left_context, width == 64);
+            let stride = width.max(52);
+            assert_eq!(model.f_skip[..width], vec![1.0; width]);
+            assert!(model.f_skip[width..].iter().all(|&value| value == 0.0));
+            assert_eq!(model.f_w1.len(), 2 * stride);
+            for (row, value) in model.f_w1.chunks_exact(stride).zip([2.0, 3.0]) {
+                assert_eq!(row[..width], vec![value; width]);
+                assert!(row[width..].iter().all(|&value| value == 0.0));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_magic_and_truncated_rich_weights() {
+        let invalid = NeuralReranker::read_model(&b"SZSK9999"[..]).unwrap_err();
+        assert_eq!(invalid.kind(), io::ErrorKind::InvalidData);
+        let bytes = model_bytes(MAGIC_V10, 52);
+        let truncated = NeuralReranker::read_model(bytes.as_slice()).unwrap_err();
+        assert_eq!(truncated.kind(), io::ErrorKind::UnexpectedEof);
+    }
 }
