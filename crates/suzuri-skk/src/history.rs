@@ -22,6 +22,7 @@ pub struct HistorySignals {
 
 #[derive(Debug, Clone)]
 struct CorrectionEvent {
+    id: u64,
     key: String,
     ctx_sig: [u64; 4],
     chosen: String,
@@ -29,11 +30,29 @@ struct CorrectionEvent {
 }
 
 #[derive(Debug, Clone)]
+struct MruEntry {
+    surface: String,
+    /// 大きいほど新しい
+    stamp: u64,
+}
+
+/// 1 回の確定が履歴へ加えた変更。[`SessionHistory::undo_commit`] でその確定だけを巻き戻す。
+#[derive(Debug, Clone)]
+pub struct CommitRecord {
+    key: String,
+    surface: String,
+    stamp: u64,
+    previous_stamp: Option<u64>,
+    evicted_mru: Option<MruEntry>,
+    evicted_correction: Option<CorrectionEvent>,
+}
+
+#[derive(Debug, Clone)]
 pub struct SessionHistory {
     /// `key (reading + optional okuri head)` -> MRU 順の表記リスト（先頭が最新）
-    mru_by_key: HashMap<String, VecDeque<String>>,
+    mru_by_key: HashMap<String, VecDeque<MruEntry>>,
     /// 現在文書で確定した語（新しい順）
-    doc_surfaces: VecDeque<String>,
+    doc_surfaces: VecDeque<(String, u64)>,
     /// 文脈付き訂正ログ（Undo 対応のため Vec で末尾管理）
     corrections: Vec<CorrectionEvent>,
     max_mru_per_key: usize,
@@ -41,6 +60,7 @@ pub struct SessionHistory {
     max_corrections: usize,
     persistent_dirty: bool,
     persistent_revision: u64,
+    last_stamp: u64,
 }
 
 impl Default for SessionHistory {
@@ -60,7 +80,26 @@ impl SessionHistory {
             max_corrections: 256,
             persistent_dirty: false,
             persistent_revision: 0,
+            last_stamp: 0,
         }
+    }
+
+    fn next_stamp(&mut self) -> u64 {
+        self.last_stamp += 1;
+        self.last_stamp
+    }
+
+    fn mark_changed(&mut self) {
+        self.persistent_dirty = true;
+        self.persistent_revision = self.persistent_revision.wrapping_add(1);
+    }
+
+    /// MRU・文書内再出・訂正記憶をすべて消去する。
+    pub fn clear(&mut self) {
+        self.mru_by_key.clear();
+        self.doc_surfaces.clear();
+        self.corrections.clear();
+        self.mark_changed();
     }
 
     /// 文書切り替え時に文書内既出履歴のみリセット（MRU / 訂正記憶は保持）。
@@ -76,23 +115,31 @@ impl SessionHistory {
         left_context: &str,
         chosen: &str,
         top_predicted: Option<&str>,
-    ) {
+    ) -> Option<CommitRecord> {
         if key.is_empty() || chosen.is_empty() {
-            return;
+            return None;
         }
+        let stamp = self.next_stamp();
         // 1. MRU 更新
         let q = self.mru_by_key.entry(key.to_string()).or_default();
-        let already_mru = q.front().is_some_and(|surface| surface == chosen);
-        if let Some(pos) = q.iter().position(|s| s == chosen) {
-            q.remove(pos);
-        }
-        q.push_front(chosen.to_string());
-        while q.len() > self.max_mru_per_key {
-            q.pop_back();
-        }
+        let already_mru = q.front().is_some_and(|e| e.surface == chosen);
+        let previous_stamp = q
+            .iter()
+            .position(|e| e.surface == chosen)
+            .and_then(|pos| q.remove(pos))
+            .map(|e| e.stamp);
+        q.push_front(MruEntry {
+            surface: chosen.to_string(),
+            stamp,
+        });
+        let evicted_mru = if q.len() > self.max_mru_per_key {
+            q.pop_back()
+        } else {
+            None
+        };
 
         // 2. 文書内再出ログ更新
-        self.doc_surfaces.push_front(chosen.to_string());
+        self.doc_surfaces.push_front((chosen.to_string(), stamp));
         while self.doc_surfaces.len() > self.max_doc_surfaces {
             self.doc_surfaces.pop_back();
         }
@@ -102,21 +149,79 @@ impl SessionHistory {
             .filter(|&pred| pred != chosen)
             .map(String::from);
         let has_rejection = rejected.is_some();
+        let mut evicted_correction = None;
         if has_rejection {
             self.corrections.push(CorrectionEvent {
+                id: stamp,
                 key: key.to_string(),
                 ctx_sig: context_signature(left_context),
                 chosen: chosen.to_string(),
                 rejected,
             });
             if self.corrections.len() > self.max_corrections {
-                self.corrections.remove(0);
+                evicted_correction = Some(self.corrections.remove(0));
             }
         }
         if !already_mru || has_rejection {
-            self.persistent_dirty = true;
-            self.persistent_revision = self.persistent_revision.wrapping_add(1);
+            self.mark_changed();
         }
+        Some(CommitRecord {
+            key: key.to_string(),
+            surface: chosen.to_string(),
+            stamp,
+            previous_stamp,
+            evicted_mru,
+            evicted_correction,
+        })
+    }
+
+    /// `record` の確定だけを巻き戻す。他の確定で学習した内容は保持する。
+    pub fn undo_commit(&mut self, record: CommitRecord) -> bool {
+        let mut changed = false;
+        self.doc_surfaces
+            .retain(|(_, stamp)| *stamp != record.stamp);
+
+        if let Some(pos) = self.corrections.iter().position(|ev| ev.id == record.stamp) {
+            self.corrections.remove(pos);
+            if let Some(evicted) = record.evicted_correction {
+                self.corrections.insert(0, evicted);
+            }
+            changed = true;
+        }
+
+        if let Some(q) = self.mru_by_key.get_mut(&record.key)
+            // 同じ表記がこの後に再確定されていれば、その MRU 順位を優先する。
+            && let Some(pos) = q.iter().position(|e| e.stamp == record.stamp)
+        {
+            q.remove(pos);
+            let mut new_pos = None;
+            if let Some(stamp) = record.previous_stamp {
+                let at = q.iter().position(|e| e.stamp < stamp).unwrap_or(q.len());
+                q.insert(
+                    at,
+                    MruEntry {
+                        surface: record.surface,
+                        stamp,
+                    },
+                );
+                new_pos = Some(at);
+            }
+            if let Some(evicted) = record.evicted_mru
+                && q.len() < self.max_mru_per_key
+            {
+                q.push_back(evicted);
+                changed = true;
+            }
+            changed |= new_pos != Some(pos);
+            if q.is_empty() {
+                self.mru_by_key.remove(&record.key);
+            }
+        }
+
+        if changed {
+            self.mark_changed();
+        }
+        changed
     }
 
     /// 直前の訂正イベントを取り消す（誤確定の巻き戻し用）。
@@ -152,9 +257,9 @@ impl SessionHistory {
             }
             out.push_str("M\t");
             push_escaped(&mut out, key);
-            for surf in q {
+            for entry in q {
                 out.push('\t');
-                push_escaped(&mut out, surf);
+                push_escaped(&mut out, &entry.surface);
             }
             out.push('\n');
         }
@@ -187,17 +292,18 @@ impl SessionHistory {
             match parts.first().copied() {
                 Some("M") if parts.len() >= 3 => {
                     let key = unescape_field(parts[1]);
-                    let q = self.mru_by_key.entry(key).or_default();
-                    q.clear();
-                    for &p in &parts[2..] {
-                        if q.len() >= self.max_mru_per_key {
-                            break;
-                        }
-                        let surf = unescape_field(p);
-                        if !surf.is_empty() {
-                            q.push_back(surf);
-                        }
+                    let surfaces: Vec<String> = parts[2..]
+                        .iter()
+                        .map(|p| unescape_field(p))
+                        .filter(|surf| !surf.is_empty())
+                        .take(self.max_mru_per_key)
+                        .collect();
+                    let mut q = VecDeque::with_capacity(surfaces.len());
+                    for surface in surfaces.into_iter().rev() {
+                        let stamp = self.next_stamp();
+                        q.push_front(MruEntry { surface, stamp });
                     }
+                    self.mru_by_key.insert(key, q);
                 }
                 Some("C") if parts.len() >= 5 => {
                     let key = unescape_field(parts[1]);
@@ -219,7 +325,9 @@ impl SessionHistory {
                     let chosen = unescape_field(parts[3]);
                     let rej = unescape_field(parts[4]);
                     let rejected = if rej.is_empty() { None } else { Some(rej) };
+                    let id = self.next_stamp();
                     self.corrections.push(CorrectionEvent {
+                        id,
                         key,
                         ctx_sig,
                         chosen,
@@ -265,14 +373,14 @@ impl SessionHistory {
 
         move |surface| {
             let mut sig = HistorySignals::default();
-            if let Some(pos) = mru.and_then(|q| q.iter().position(|s| s == surface)) {
+            if let Some(pos) = mru.and_then(|q| q.iter().position(|e| e.surface == surface)) {
                 sig.is_immediate_mru = pos == 0;
                 sig.mru_score = 1.0 / (1.0 + 0.7 * pos as f32);
             }
 
             // 文書内再出は単漢字ノイズを除く。
             if surface.chars().nth(1).is_some() {
-                if let Some(pos) = self.doc_surfaces.iter().position(|s| s == surface) {
+                if let Some(pos) = self.doc_surfaces.iter().position(|(s, _)| s == surface) {
                     sig.doc_repeat_score = 1.0 / (1.0 + 0.05 * pos as f32);
                 } else if left_context.contains(surface)
                     || global_context.iter().any(|g| g.contains(surface))
@@ -366,5 +474,74 @@ mod tests {
         assert!(hist.undo_last_correction());
         let s_after = hist.query_signals("こうせい", "サーバーの負荷を分散する", &[], "構成");
         assert_eq!(s_after.correction_delta, 0.0);
+    }
+
+    fn mru(hist: &SessionHistory, key: &str) -> String {
+        hist.serialize_tsv()
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("M\t{key}\t")))
+            .unwrap_or("")
+            .replace('\t', " ")
+    }
+
+    #[test]
+    fn undo_commit_restores_previous_mru_order() {
+        let mut hist = SessionHistory::new();
+        hist.load_tsv_str("M\tk\ta\tb\tc\n");
+
+        let rec = hist.record_commit("k", "", "c", None).unwrap();
+        assert_eq!(mru(&hist, "k"), "c a b");
+        assert!(hist.undo_commit(rec));
+        assert_eq!(mru(&hist, "k"), "a b c");
+
+        let rec = hist.record_commit("k", "", "new", None).unwrap();
+        assert!(hist.undo_commit(rec));
+        assert_eq!(mru(&hist, "k"), "a b c");
+
+        let rec = hist.record_commit("other", "", "x", None).unwrap();
+        assert!(hist.undo_commit(rec));
+        assert!(!hist.serialize_tsv().contains("other"));
+    }
+
+    #[test]
+    fn undo_commit_keeps_later_commits() {
+        let mut hist = SessionHistory::new();
+        hist.load_tsv_str("M\tk\ta\tb\tc\n");
+
+        let first = hist.record_commit("k", "", "b", Some("a")).unwrap();
+        hist.record_commit("k", "", "c", Some("b")).unwrap();
+        assert!(hist.undo_commit(first));
+        assert_eq!(mru(&hist, "k"), "c a b");
+        let tsv = hist.serialize_tsv();
+        assert_eq!(tsv.matches("C\tk\t").count(), 1);
+        assert!(tsv.contains("\tc\tb\n"));
+
+        let older = hist.record_commit("k", "", "a", None).unwrap();
+        hist.record_commit("k", "", "a", None).unwrap();
+        assert!(!hist.undo_commit(older));
+        assert_eq!(mru(&hist, "k"), "a c b");
+    }
+
+    #[test]
+    fn undo_commit_restores_evicted_entry() {
+        let mut hist = SessionHistory::new();
+        for i in 0..16 {
+            hist.record_commit("k", "", &i.to_string(), None);
+        }
+        let before = mru(&hist, "k");
+        let rec = hist.record_commit("k", "", "new", None).unwrap();
+        assert!(hist.undo_commit(rec));
+        assert_eq!(mru(&hist, "k"), before);
+    }
+
+    #[test]
+    fn clear_drops_everything_and_stale_undo_is_noop() {
+        let mut hist = SessionHistory::new();
+        let rec = hist.record_commit("k", "", "a", Some("b")).unwrap();
+        hist.clear();
+        assert_eq!(hist.serialize_tsv(), "# suzuri-history v1\n");
+        let revision = hist.persistent_revision();
+        assert!(!hist.undo_commit(rec));
+        assert_eq!(hist.persistent_revision(), revision);
     }
 }

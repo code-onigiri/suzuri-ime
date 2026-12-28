@@ -2,7 +2,7 @@
 //! - #1 Raw romaji retention (`F6` ひらがな / `F7` カタカナ / `F8` 半角カナ / `F9` 全角英数 / `F10` 半角英数)
 //! - #2 `z`-prefix symbols, configurable punctuation style, fullwidth Latin mode (`L`)
 //! - #3 Mid-string cursor movement & editing in `Composing` (`Left`/`Right`/`Home`/`End`/`Delete`)
-//! - #4 Commit undo / re-conversion (`Ctrl+Backspace` / `Ctrl+/`) with `undo_last_correction()`
+//! - #4 Commit undo / re-conversion (`Ctrl+Backspace` / `Ctrl+/`) that reverts that commit's learning
 //! - #5 Real-time re-ranking of trailing segments when earlier segment changes (`Standard` mode)
 //! - #6 Opt-in dynamic prefix completion (`Tab` completion in `Composing`)
 //! - #7 True recursive user-dictionary registration (`▼読み【...】`) & `X` user-dict purge
@@ -11,7 +11,7 @@
 //! - #12 Opt-in AZIK & custom romaji table (`RomajiRules`)
 //! - Meltype-style seamless English/Japanese conversion in Shift (`▽`) mode!
 
-use suzuri_skk::{CandidateSource, ConvertRequest, RankedCandidate, SuzuriSkkEngine};
+use suzuri_skk::{CandidateSource, CommitRecord, ConvertRequest, RankedCandidate, SuzuriSkkEngine};
 
 use crate::bilingual::{
     BilingualCasePolicy, build_bilingual_english_candidates, english_prefix_completions,
@@ -256,7 +256,7 @@ struct LastCommitInfo {
     reading: String,
     raw_ascii: String,
     explicit_okuri: Option<String>,
-    was_correction: bool,
+    history: Vec<CommitRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +309,8 @@ pub struct ImeSession {
     rolling_left: String,
     flash_aux: String,
     last_commit: Option<LastCommitInfo>,
+    /// `last_commit` was recorded by the key event being handled.
+    undo_recorded: bool,
     /// True when this session runs inside a recursive dictionary registration.
     is_nested: bool,
 }
@@ -331,6 +333,7 @@ impl ImeSession {
             rolling_left: String::new(),
             flash_aux: String::new(),
             last_commit: None,
+            undo_recorded: false,
             is_nested: false,
         }
     }
@@ -383,6 +386,16 @@ impl ImeSession {
                 self.rolling_left = tail_chars(s, 80);
             }
         }
+        // Undo survives a focus change only if the committed text is verifiably still before the cursor.
+        if !self.undo_target_precedes(surrounding_left.unwrap_or("")) {
+            self.last_commit = None;
+        }
+    }
+
+    fn undo_target_precedes(&self, surrounding_left: &str) -> bool {
+        self.last_commit.as_ref().is_some_and(|last| {
+            surrounding_left.ends_with(&tail_chars(&last.committed_surface, 80))
+        })
     }
 
     pub fn focus_out(&mut self) {
@@ -518,6 +531,27 @@ impl ImeSession {
         user_dict: Option<&mut UserDictStore>,
         ev: &KeyEvent,
     ) -> ImeResponse {
+        self.undo_recorded = false;
+        let resp = self.dispatch_key(engine, user_dict, ev);
+        // Text committed after the undo target (raw kana, symbols, ...) makes it unreachable.
+        if !resp.commit.is_empty()
+            && !(self.undo_recorded
+                && self
+                    .last_commit
+                    .as_ref()
+                    .is_some_and(|last| resp.commit.ends_with(&last.committed_surface)))
+        {
+            self.last_commit = None;
+        }
+        resp
+    }
+
+    fn dispatch_key(
+        &mut self,
+        engine: &mut SuzuriSkkEngine,
+        user_dict: Option<&mut UserDictStore>,
+        ev: &KeyEvent,
+    ) -> ImeResponse {
         self.flash_aux.clear();
 
         if let Some(ref s) = ev.surrounding_left {
@@ -601,9 +635,17 @@ impl ImeSession {
             && self.direct_romaji.is_empty()
             && self.keymap.matches(Action::UndoCommit, ev)
         {
+            // The cursor may have moved since the commit; never delete text we did not commit.
+            if ev
+                .surrounding_left
+                .as_deref()
+                .is_some_and(|s| !s.is_empty() && !self.undo_target_precedes(s))
+            {
+                self.last_commit = None;
+            }
             if let Some(last) = self.last_commit.take() {
-                if last.was_correction {
-                    engine.undo_last_correction();
+                for record in last.history.into_iter().rev() {
+                    engine.undo_commit(record);
                 }
                 let del_chars = last.committed_surface.chars().count();
                 // Trim rolling_left by committed suffix if it matches
@@ -3254,7 +3296,7 @@ impl ImeSession {
 
         let mut committed = String::new();
         let mut running_left = left_context.clone();
-        let mut any_correction = false;
+        let mut history = Vec::new();
         for (i, seg) in segments.iter().enumerate() {
             if let Some(chosen) = seg.candidates.get(seg.selected) {
                 let surf = &chosen.candidate.surface;
@@ -3263,29 +3305,27 @@ impl ImeSession {
                 } else {
                     None
                 };
-                if seg.top_predicted.as_deref().is_some_and(|p| p != surf) {
-                    any_correction = true;
-                }
                 if self.config.enable_history_learning {
-                    engine.commit(
+                    history.extend(engine.commit(
                         &seg.reading,
                         ok,
                         &running_left,
                         surf,
                         seg.top_predicted.as_deref(),
-                    );
+                    ));
                 }
                 committed.push_str(surf);
                 running_left.push_str(surf);
             }
         }
         if !committed.is_empty() && !self.is_nested {
+            self.undo_recorded = true;
             self.last_commit = Some(LastCommitInfo {
                 committed_surface: committed.clone(),
                 reading: orig_reading,
                 raw_ascii: orig_raw_ascii,
                 explicit_okuri,
-                was_correction: any_correction,
+                history,
             });
         }
         self.append_rolling_left(&committed);

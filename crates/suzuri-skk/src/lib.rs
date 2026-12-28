@@ -19,7 +19,7 @@ pub use emoji::{EmojiEntry, EmojiItem, EmojiLexicon};
 pub use engine::{ConvertRequest, EngineConfig, RankedCandidate, SuzuriSkkEngine};
 pub use english::{EnglishEntry, EnglishLexicon};
 pub use freq::FreqTable;
-pub use history::{HistorySignals, SessionHistory};
+pub use history::{CommitRecord, HistorySignals, SessionHistory};
 pub use ja_en::{JaEnEntry, JaEnLexicon};
 pub use model::{
     NeuralReranker, is_canonical_or_mixed_case, left_has_ascii_cue, left_has_katakana_cue,

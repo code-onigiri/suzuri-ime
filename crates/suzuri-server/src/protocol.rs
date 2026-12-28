@@ -78,6 +78,7 @@ pub enum Request {
         style: InputStyle,
     },
     ReloadDict,
+    ClearHistory,
 }
 
 pub fn parse_request(line: &str) -> Result<Request, String> {
@@ -209,6 +210,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             Ok(Request::SetStyle { sid, style })
         }
         "reload_dict" => Ok(Request::ReloadDict),
+        "clear_history" => Ok(Request::ClearHistory),
         other => Err(format!("unknown op: {other}")),
     }
 }

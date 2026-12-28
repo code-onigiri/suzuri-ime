@@ -2,6 +2,13 @@
 
 All notable changes to `suzuri-ime` are documented in this file.
 
+## [Unreleased]
+
+### Fixes
+- Clearing learned history in `suzuri-settings` now asks the running daemon (`clear_history` RPC), so the next commit no longer rewrites it from memory.
+- Commit undo reverts only the learning of the commit being undone (including its MRU order), not the latest correction of any session.
+- Commit undo no longer deletes unrelated text after a focus change, cursor move, or later non-conversion commit.
+
 ## [1.2.1] - 2026-12-15
 
 Security & privacy hardening release (zero impact on inference latency or accuracy; uses the existing `suzuri-data-v1.2.0.tar.zst` data bundle).

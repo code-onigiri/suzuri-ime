@@ -307,6 +307,10 @@ impl ServerState {
                 sess.set_style(style);
                 format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
             }
+            Request::ClearHistory => match self.history_store.clear(&mut self.engine.history) {
+                Ok(()) => "{\"ok\":true}".to_string(),
+                Err(e) => encode_error(&format!("failed to clear history: {e}")),
+            },
             Request::ReloadDict => {
                 let path = self.user_dict.path().to_path_buf();
                 self.user_dict = UserDictStore::load(path, &mut self.engine.dict);
@@ -774,5 +778,53 @@ fn main() {
                 eprintln!("[suzuri-server] accept error: {e}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_history_is_not_undone_by_the_next_commit() {
+        let dir = env::temp_dir().join(format!("suzuri-clear-history-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let history_path = dir.join("history.tsv");
+        fs::write(&history_path, "M\tふるい\t古い\n").unwrap();
+
+        let dict = SkkDict::from_str_skk(";; okuri-nasi entries.\nしゃしん /写真/\n");
+        let mut engine = SuzuriSkkEngine::new(dict, None, EngineConfig::default());
+        let history_store = HistoryStore::load(history_path.clone(), &mut engine.history);
+        let mut state = ServerState {
+            engine,
+            user_dict: UserDictStore::load(dir.join("user.skk"), &mut SkkDict::from_str_skk("")),
+            history_store,
+            custom_romaji_path: dir.join("romaji.tsv"),
+            custom_romaji_rules: Vec::new(),
+            keymap_path: dir.join("keymap.tsv"),
+            keymap: KeyMap::default(),
+            default_config: ImeConfig::default(),
+            sessions: HashMap::new(),
+        };
+        let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
+
+        assert!(send(r#"{"op":"clear_history"}"#).contains("\"ok\":true"));
+        assert!(!history_path.exists());
+
+        for ch in "Syasin \n".chars() {
+            let sym = if ch == '\n' { 0xff0d } else { ch as u32 };
+            let unicode = if ch == '\n' {
+                String::new()
+            } else {
+                ch.to_string()
+            };
+            send(&format!(
+                r#"{{"op":"key","sid":1,"sym":{sym},"unicode":"{unicode}"}}"#
+            ));
+        }
+        let saved = fs::read_to_string(&history_path).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(saved.contains("写真"), "{saved}");
+        assert!(!saved.contains("古い"), "{saved}");
     }
 }
