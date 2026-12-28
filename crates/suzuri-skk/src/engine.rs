@@ -4,7 +4,7 @@ use crate::colloc::{CollocScore, CollocTable};
 use crate::dict::{Candidate, CandidateKind, CandidateSource, SkkDict, apply_order};
 use crate::features::is_symbol_only;
 use crate::freq::{CandidateStats, LeftTailCache};
-use crate::history::{HistorySignals, SessionHistory};
+use crate::history::{CommitRecord, HistorySignals, SessionHistory};
 use crate::model::NeuralReranker;
 use crate::sem::SemScore;
 
@@ -280,10 +280,14 @@ impl SuzuriSkkEngine {
         left_context: &str,
         chosen: &str,
         top_predicted: Option<&str>,
-    ) {
+    ) -> Option<CommitRecord> {
         let key = make_history_key(reading, okuri);
         self.history
-            .record_commit(&key, left_context, chosen, top_predicted);
+            .record_commit(&key, left_context, chosen, top_predicted)
+    }
+
+    pub fn undo_commit(&mut self, record: CommitRecord) -> bool {
+        self.history.undo_commit(record)
     }
 
     pub fn undo_last_correction(&mut self) -> bool {

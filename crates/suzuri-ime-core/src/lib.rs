@@ -151,6 +151,104 @@ ai /AI/
         assert_eq!(r.preedit[0].text, "▽こうせい");
     }
 
+    fn ctrl_backspace(surrounding: Option<&str>) -> KeyEvent {
+        let mut ev = KeyEvent::special(keysym::BACKSPACE);
+        ev.ctrl = true;
+        ev.surrounding_left = surrounding.map(String::from);
+        ev
+    }
+
+    fn commit_kousei(sess: &mut ImeSession, engine: &mut SuzuriSkkEngine, spaces: usize) -> String {
+        let mut keys: Vec<KeyEvent> = "Kousei".chars().map(KeyEvent::char_key).collect();
+        keys.extend((0..spaces).map(|_| KeyEvent::special(keysym::SPACE)));
+        keys.push(KeyEvent::special(keysym::RETURN));
+        type_keys(sess, engine, &keys).0
+    }
+
+    #[test]
+    fn undo_reverts_only_this_sessions_commit() {
+        let mut engine = test_engine();
+        engine.history.load_tsv_str("M\tこうせい\t校正\t構成\n");
+        let mut a = ImeSession::new(ImeConfig::default());
+        let mut b = ImeSession::new(ImeConfig::default());
+
+        assert_eq!(commit_kousei(&mut a, &mut engine, 2), "構成");
+        let mut keys: Vec<KeyEvent> = "Kanji".chars().map(KeyEvent::char_key).collect();
+        keys.push(KeyEvent::special(keysym::SPACE));
+        keys.push(KeyEvent::special(keysym::SPACE));
+        keys.push(KeyEvent::special(keysym::RETURN));
+        assert_eq!(type_keys(&mut b, &mut engine, &keys).0, "感じ");
+
+        a.handle_key(&mut engine, None, &ctrl_backspace(None));
+        let tsv = engine.history.serialize_tsv();
+        assert!(tsv.contains("M\tこうせい\t校正\t構成\n"), "{tsv}");
+        assert!(!tsv.contains("C\tこうせい"), "{tsv}");
+        assert!(tsv.contains("C\tかんじ"), "{tsv}");
+    }
+
+    #[test]
+    fn undo_of_non_learning_commit_keeps_earlier_correction() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+        commit_kousei(&mut sess, &mut engine, 2);
+        let learned = engine.history.serialize_tsv();
+        assert!(learned.contains("C\tこうせい"));
+
+        sess.config.enable_history_learning = false;
+        commit_kousei(&mut sess, &mut engine, 2);
+        let r = sess.handle_key(&mut engine, None, &ctrl_backspace(None));
+        assert_eq!(r.delete_surrounding_chars, 2);
+        assert_eq!(engine.history.serialize_tsv(), learned);
+    }
+
+    #[test]
+    fn undo_is_dropped_when_focus_returns_to_different_text() {
+        for surrounding in [Some("別の文章"), None] {
+            let mut engine = test_engine();
+            let mut sess = ImeSession::new(ImeConfig::default());
+            commit_kousei(&mut sess, &mut engine, 1);
+            sess.focus_out();
+            sess.focus_in(surrounding);
+            let r = sess.handle_key(&mut engine, None, &ctrl_backspace(surrounding));
+            assert_eq!(r.delete_surrounding_chars, 0);
+            assert!(!r.handled);
+        }
+    }
+
+    #[test]
+    fn undo_survives_focus_change_when_committed_text_is_still_there() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+        let text = format!("この{}", commit_kousei(&mut sess, &mut engine, 1));
+        sess.focus_out();
+        sess.focus_in(Some(&text));
+        let r = sess.handle_key(&mut engine, None, &ctrl_backspace(Some(&text)));
+        assert_eq!(r.delete_surrounding_chars, 2);
+    }
+
+    #[test]
+    fn undo_is_refused_when_surrounding_or_later_commit_moved_past_it() {
+        let mut engine = test_engine();
+        let mut sess = ImeSession::new(ImeConfig::default());
+        commit_kousei(&mut sess, &mut engine, 1);
+        let r = sess.handle_key(&mut engine, None, &ctrl_backspace(Some("別の文章")));
+        assert_eq!(r.delete_surrounding_chars, 0);
+
+        commit_kousei(&mut sess, &mut engine, 1);
+        let (extra, _) = type_keys(
+            &mut sess,
+            &mut engine,
+            &[
+                KeyEvent::char_key('/'),
+                KeyEvent::char_key('x'),
+                KeyEvent::special(keysym::RETURN),
+            ],
+        );
+        assert_eq!(extra, "x");
+        let r = sess.handle_key(&mut engine, None, &ctrl_backspace(None));
+        assert_eq!(r.delete_surrounding_chars, 0);
+    }
+
     #[test]
     fn recursive_user_dict_registration_and_purge() {
         let mut engine = test_engine();

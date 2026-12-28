@@ -511,6 +511,18 @@ def main() -> None:
             assert cli.call({"op": "ping"})["ok"]
             print("[OK] v1.2.1 Security hardening (0600 socket/history/user_dict + 64KiB line cap) verified")
 
+            assert history_file.exists()
+            assert cli.call({"op": "clear_history"})["ok"]
+            assert not history_file.exists()
+            cli.call({"op": "focus_in", "sid": sid, "surrounding": ""})
+            for ch in "Syasin":
+                cli.send_char(sid, ch)
+            cli.send_special(sid, KEY_SPACE)
+            cli.send_special(sid, KEY_RETURN)
+            saved = history_file.read_text(encoding="utf-8").splitlines()
+            assert [line.split("\t")[1] for line in saved[1:]] == ["しゃしん"], saved
+            print("[OK] clear_history drops the daemon's in-memory history")
+
             cli.close()
             latencies_us.sort()
             p50 = latencies_us[len(latencies_us) // 2]

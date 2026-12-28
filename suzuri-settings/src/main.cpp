@@ -67,10 +67,14 @@ QString historyPath() { return xdgDataHome() + "/suzuri-ime/history.tsv"; }
 QString customRomajiPath() { return xdgConfigHome() + "/suzuri-ime/romaji.tsv"; }
 QString keymapPath() { return xdgConfigHome() + "/suzuri-ime/keymap.tsv"; }
 
-bool sendServerRpc(const QJsonObject &req, QJsonObject &replyOut) {
+bool sendServerRpc(const QJsonObject &req, QJsonObject &replyOut, bool *connected = nullptr) {
     QLocalSocket sock;
     sock.connectToServer(resolveSocketPath());
-    if (!sock.waitForConnected(400)) {
+    const bool isConnected = sock.waitForConnected(400);
+    if (connected) {
+        *connected = isConnected;
+    }
+    if (!isConnected) {
         return false;
     }
     QByteArray wire = QJsonDocument(req).toJson(QJsonDocument::Compact);
@@ -794,9 +798,7 @@ private:
         connect(clearBtn, &QPushButton::clicked, this, [this]() {
             if (QMessageBox::question(this, "確認", "学習履歴ファイル (history.tsv) を削除しますか？") ==
                 QMessageBox::Yes) {
-                QFile::remove(historyPath());
-                loadHistory();
-                statusBar()->showMessage("学習履歴ファイルを削除しました", 4000);
+                clearHistory();
             }
         });
         btns->addStretch();
@@ -1273,6 +1275,23 @@ private:
             ok ? "カスタムローマ字を保存し、suzuri-server へ反映しました！"
                : "カスタムローマ字を保存しました",
             4000);
+    }
+
+    void clearHistory() {
+        // 起動中のデーモンはメモリ上の履歴を書き戻すため、削除はデーモンに依頼する。
+        QJsonObject reply;
+        bool daemonRunning = false;
+        if (!sendServerRpc({{"op", "clear_history"}}, reply, &daemonRunning)) {
+            const bool removed =
+                !daemonRunning && (!QFile::exists(historyPath()) || QFile::remove(historyPath()));
+            if (!removed) {
+                QMessageBox::warning(this, "エラー",
+                                     "学習履歴をクリアできませんでした。suzuri-server を再起動してから、もう一度お試しください。");
+                return;
+            }
+        }
+        loadHistory();
+        statusBar()->showMessage("学習履歴を削除しました", 4000);
     }
 
     void loadHistory() {

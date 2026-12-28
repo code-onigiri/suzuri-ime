@@ -90,6 +90,18 @@ impl HistoryStore {
         history.mark_persisted();
         Ok(())
     }
+
+    /// Forgets all learned history in memory and removes the persisted file.
+    pub fn clear(&self, history: &mut SessionHistory) -> io::Result<()> {
+        history.clear();
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => {
+                history.mark_persisted();
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
