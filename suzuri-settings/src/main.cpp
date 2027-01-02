@@ -1033,6 +1033,7 @@ private:
         showAnnCheck_->setChecked(true);
         showMarkersCheck_->setChecked(true);
         learnCheck_->setChecked(true);
+        enableDebugLogCheck_->setChecked(false);
         mruWeightSpin_->setValue(0.20);
         corrWeightSpin_->setValue(3.50);
         autoStartCheck_->setChecked(true);
