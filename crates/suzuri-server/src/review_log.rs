@@ -63,7 +63,8 @@ impl Summary {
         let string = |key| extract_str(line, key).unwrap_or_default();
         let commit = string("commit");
         let preedit = string("preedit");
-        let undo = number("delete_surrounding_chars") > 0;
+        let deleted = number("delete_surrounding_chars");
+        let undo = extract_bool(line, "undo_commit").unwrap_or(deleted > 0);
         let miss = flag("zero_candidate_conversion");
         let preedit_before = string("preedit_before");
         let cand_count_before = number("cand_count_before");
@@ -91,10 +92,10 @@ impl Summary {
         let session = self.sessions.entry(sid).or_default();
         if undo {
             let before = session.last_commit.take().and_then(|text| {
-                let len = number("delete_surrounding_chars") as usize;
+                let offset = usize::try_from(deleted).ok()?.checked_sub(1)?;
                 text.char_indices()
                     .rev()
-                    .nth(len - 1)
+                    .nth(offset)
                     .map(|(start, _)| text[start..].to_owned())
             });
             session.pending_undo = Some(self.undos.len());

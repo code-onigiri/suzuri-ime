@@ -243,6 +243,7 @@ pub struct ImeResponse {
     pub selected_candidate: Option<usize>,
     pub committed_candidate: Option<usize>,
     pub zero_candidate_conversion: bool,
+    pub undo_commit: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -683,7 +684,9 @@ impl ImeSession {
                     completion: None,
                 };
                 self.flash_aux = "直前の確定を取り消しました".to_string();
-                return self.build_response(true, String::new(), del_chars);
+                let mut resp = self.build_response(true, String::new(), del_chars);
+                resp.undo_commit = true;
+                return resp;
             }
         }
 
@@ -3617,6 +3620,7 @@ impl ImeSession {
             selected_candidate: None,
             committed_candidate: None,
             zero_candidate_conversion: false,
+            undo_commit: false,
         }
     }
 }

@@ -913,6 +913,21 @@ mod tests {
     }
 
     #[test]
+    fn debug_log_does_not_count_retro_conversion_as_undo() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, true, false);
+        let request = r#"{"op":"key","sid":1,"sym":32,"ctrl":true,"shift":true,"surrounding":"今日はしゃしん"}"#;
+        let reply = state.handle_request(parse_request(request).unwrap());
+        assert!(reply.contains(r#""delete_surrounding_chars":4"#), "{reply}");
+        assert!(fs::read_to_string(&path).unwrap().contains(r#""undo_commit":false"#));
+        let mut out = Vec::new();
+        review_log::run([path.into_os_string(), "--json".into()].into_iter(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(r#""undos":0"#), "{out}");
+    }
+
+    #[test]
     fn debug_log_records_actual_conversion_outcomes() {
         let dir = debug_log::TestDir::new();
         let path = dir.0.join("input.jsonl");

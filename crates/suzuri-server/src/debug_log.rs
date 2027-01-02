@@ -270,6 +270,7 @@ impl DebugLog {
                 .unwrap_or(after.cand_cursor),
             after.zero_candidate_conversion,
         );
+        let _ = write!(line, ",\"undo_commit\":{}", after.undo_commit);
         if let Some(index) = index {
             let _ = write!(
                 line,
