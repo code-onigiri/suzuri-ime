@@ -240,6 +240,11 @@ pub struct ImeResponse {
     pub total_candidates: usize,
     pub mode_label: String,
     pub aux_up: String,
+    pub selected_candidate: Option<usize>,
+    pub committed_candidate: Option<usize>,
+    pub zero_candidate_conversion: bool,
+    pub undo_commit: bool,
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -498,6 +503,8 @@ impl ImeSession {
         self.flash_aux.clear();
         let page_size = self.effective_page_size();
         let mut commit = String::new();
+        let mut selected_candidate = None;
+        let mut committed_candidate = None;
         let mut need_rerank_after = None;
         if let Phase::Converting {
             segments,
@@ -510,8 +517,9 @@ impl ImeSession {
                 let target = page * page_size + page_index;
                 if target < seg.candidates.len() {
                     seg.selected = target;
+                    selected_candidate = Some(target);
                     if segments.len() == 1 || *active_seg + 1 == segments.len() {
-                        commit = self.commit_converting(engine);
+                        (commit, committed_candidate) = self.commit_converting(engine);
                     } else {
                         need_rerank_after = Some(*active_seg);
                         *active_seg += 1;
@@ -522,7 +530,14 @@ impl ImeSession {
         if let Some(idx) = need_rerank_after {
             self.rerank_trailing_segments(engine, idx);
         }
-        self.build_response(true, commit, 0)
+        let mut resp = self.build_response(true, commit, 0);
+        resp.selected_candidate = selected_candidate;
+        resp.committed_candidate = committed_candidate;
+        resp
+    }
+
+    pub fn debug_snapshot(&self) -> ImeResponse {
+        self.build_response(false, String::new(), 0)
     }
 
     pub fn handle_key(
@@ -670,7 +685,9 @@ impl ImeSession {
                     completion: None,
                 };
                 self.flash_aux = "直前の確定を取り消しました".to_string();
-                return self.build_response(true, String::new(), del_chars);
+                let mut resp = self.build_response(true, String::new(), del_chars);
+                resp.undo_commit = true;
+                return resp;
             }
         }
 
@@ -970,7 +987,7 @@ impl ImeSession {
         if self.keymap.matches(Action::Cancel, ev) {
             self.phase = Phase::Idle;
             self.sticky_armed = false;
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // #1 Function keys F6-F10 (KeyMap customizable!)
@@ -1776,7 +1793,7 @@ impl ImeSession {
 
         if ranked.is_empty() {
             self.enter_recursive_registration(reading);
-            return self.build_response(true, String::new(), 0);
+            return self.zero_candidate_response();
         }
 
         let top_pred = ranked.first().map(|r| r.candidate.surface.clone());
@@ -1841,14 +1858,16 @@ impl ImeSession {
         // Cancel conversion back to `▽` composing (KeyMap customizable + Backspace)
         if self.keymap.matches(Action::Cancel, ev) || ev.sym == keysym::BACKSPACE {
             self.cancel_converting_to_composing();
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // Commit on Enter or Ctrl-j (KeyMap customizable)
         if self.keymap.matches(Action::Commit, ev) {
-            let commit = self.commit_converting(engine);
+            let (commit, committed_candidate) = self.commit_converting(engine);
             let handled = !(ev.sym == keysym::RETURN && self.config.enter_sends_newline);
-            return self.build_response(handled, commit, 0);
+            let mut resp = self.build_response(handled, commit, 0);
+            resp.committed_candidate = committed_candidate;
+            return resp;
         }
 
         // Next candidate (KeyMap customizable)
@@ -1935,13 +1954,14 @@ impl ImeSession {
         if !ev.ctrl && self.config.skk_auto_commit {
             if let Some(ch) = ev.unicode {
                 if !ch.is_control() {
-                    let committed = self.commit_converting(engine);
+                    let (committed, committed_candidate) = self.commit_converting(engine);
                     let mut next_ev = ev.clone();
                     next_ev.surrounding_left = Some(self.rolling_left.clone());
                     let mut resp = self.skk_handle_idle(&next_ev);
                     let mut combined = committed;
                     combined.push_str(&resp.commit);
                     resp.commit = combined;
+                    resp.committed_candidate = committed_candidate;
                     resp.handled = true;
                     return resp;
                 }
@@ -2043,7 +2063,7 @@ impl ImeSession {
     fn std_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
         if self.keymap.matches(Action::Cancel, ev) {
             self.phase = Phase::Idle;
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // #1 Function keys F6-F10 (KeyMap customizable)
@@ -2303,14 +2323,16 @@ impl ImeSession {
         // Cancel back to raw composing hiragana
         if self.keymap.matches(Action::Cancel, ev) || ev.sym == keysym::BACKSPACE {
             self.cancel_converting_to_composing();
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // Commit all segments
         if self.keymap.matches(Action::Commit, ev) {
-            let commit = self.commit_converting(engine);
+            let (commit, committed_candidate) = self.commit_converting(engine);
             let handled = !(ev.sym == keysym::RETURN && self.config.enter_sends_newline);
-            return self.build_response(handled, commit, 0);
+            let mut resp = self.build_response(handled, commit, 0);
+            resp.committed_candidate = committed_candidate;
+            return resp;
         }
 
         // Shrink / grow active segment boundary (KeyMap customizable)
@@ -2426,13 +2448,14 @@ impl ImeSession {
         if !ev.ctrl {
             if let Some(ch) = ev.unicode {
                 if !ch.is_control() {
-                    let committed = self.commit_converting(engine);
+                    let (committed, committed_candidate) = self.commit_converting(engine);
                     let mut next_ev = ev.clone();
                     next_ev.surrounding_left = Some(self.rolling_left.clone());
                     let mut resp = self.std_handle_idle(&next_ev);
                     let mut combined = committed;
                     combined.push_str(&resp.commit);
                     resp.commit = combined;
+                    resp.committed_candidate = committed_candidate;
                     resp.handled = true;
                     return resp;
                 }
@@ -2566,7 +2589,7 @@ impl ImeSession {
         if nested_idle && (ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067)) {
             self.phase = Phase::Idle;
             self.flash_aux = "辞書登録をキャンセルしました".to_string();
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // Backspace when nested is idle deletes from committed registration text
@@ -2621,6 +2644,11 @@ impl ImeSession {
                     }
                 }
             }
+            let mut resp = self.build_response(true, String::new(), 0);
+            resp.selected_candidate = sub_resp.selected_candidate;
+            resp.zero_candidate_conversion = sub_resp.zero_candidate_conversion;
+            resp.cancelled = sub_resp.cancelled;
+            return resp;
         }
         self.build_response(true, String::new(), 0)
     }
@@ -2828,7 +2856,7 @@ impl ImeSession {
         let words = engine.dict.ja_en.lookup_all(&reading);
         if words.is_empty() {
             self.flash_aux = format!("和英候補なし: {reading}");
-            return self.build_response(true, String::new(), 0);
+            return self.zero_candidate_response();
         }
 
         let hist_q = engine.history.prepare_query(&reading, &left_ctx, &[]);
@@ -2977,7 +3005,7 @@ impl ImeSession {
 
         if matched_entries.is_empty() {
             self.flash_aux = format!("絵文字・顔文字候補なし: {query_label}");
-            return self.build_response(true, String::new(), 0);
+            return self.zero_candidate_response();
         }
 
         let hist_q = engine.history.prepare_query(&query_label, &left_ctx, &[]);
@@ -3280,7 +3308,7 @@ impl ImeSession {
         }
     }
 
-    fn commit_converting(&mut self, engine: &mut SuzuriSkkEngine) -> String {
+    fn commit_converting(&mut self, engine: &mut SuzuriSkkEngine) -> (String, Option<usize>) {
         let phase = std::mem::replace(&mut self.phase, Phase::Idle);
         let Phase::Converting {
             segments,
@@ -3291,14 +3319,16 @@ impl ImeSession {
             ..
         } = phase
         else {
-            return String::new();
+            return (String::new(), None);
         };
 
         let mut committed = String::new();
         let mut running_left = left_context.clone();
         let mut history = Vec::new();
+        let mut committed_candidate = None;
         for (i, seg) in segments.iter().enumerate() {
             if let Some(chosen) = seg.candidates.get(seg.selected) {
+                committed_candidate = committed_candidate.max(Some(seg.selected));
                 let surf = &chosen.candidate.surface;
                 let ok = if i == 0 {
                     explicit_okuri.as_deref()
@@ -3329,7 +3359,7 @@ impl ImeSession {
             });
         }
         self.append_rolling_left(&committed);
-        committed
+        (committed, committed_candidate)
     }
 
     fn extract_composing_text(&mut self) -> String {
@@ -3400,6 +3430,18 @@ impl ImeSession {
             InputMode::Katakana => hira_to_kata(hira),
             _ => hira.to_string(),
         }
+    }
+
+    fn cancelled_response(&self) -> ImeResponse {
+        let mut resp = self.build_response(true, String::new(), 0);
+        resp.cancelled = true;
+        resp
+    }
+
+    fn zero_candidate_response(&self) -> ImeResponse {
+        let mut resp = self.build_response(true, String::new(), 0);
+        resp.zero_candidate_conversion = true;
+        resp
     }
 
     fn build_response(
@@ -3583,6 +3625,11 @@ impl ImeSession {
             total_candidates,
             mode_label: self.mode_label(),
             aux_up,
+            selected_candidate: None,
+            committed_candidate: None,
+            zero_candidate_conversion: false,
+            undo_commit: false,
+            cancelled: false,
         }
     }
 }

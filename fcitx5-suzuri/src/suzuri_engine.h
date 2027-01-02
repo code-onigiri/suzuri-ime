@@ -100,6 +100,8 @@ FCITX_CONFIGURATION(
                                                 "Correction Memory Weight (0.0-5.0)", "3.50"};
 
     // Daemon
+    fcitx::Option<bool> enableDebugLog{this, "EnableDebugLog",
+                                      "Log IME input locally (excludes password/sensitive fields)", false};
     fcitx::Option<bool> autoStartServer{this, "AutoStartServer",
                                         "Auto-start suzuri-server if not running", true};
     fcitx::Option<std::string> serverCommand{this, "ServerCommand", "Server Command",

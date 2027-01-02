@@ -1,11 +1,13 @@
 //! `suzuri-server`: Low-latency Unix-socket daemon for `suzuri-ime` / `fcitx5-suzuri`.
 
+mod debug_log;
 mod protocol;
+mod review_log;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -127,6 +129,7 @@ use suzuri_ime_core::{
 use suzuri_skk::{EngineConfig, NeuralReranker, SkkDict, SuzuriSkkEngine};
 
 use crate::protocol::{ConfigPatch, Request, encode_error, encode_response, parse_request};
+use debug_log::{DebugLog, Input, InputEvent};
 
 struct ServerState {
     engine: SuzuriSkkEngine,
@@ -138,6 +141,9 @@ struct ServerState {
     keymap: KeyMap,
     default_config: ImeConfig,
     sessions: HashMap<u64, ImeSession>,
+    sensitive_sessions: HashSet<u64>,
+    debug_log: DebugLog,
+    debug_log_forced: bool,
 }
 
 impl ServerState {
@@ -149,6 +155,11 @@ impl ServerState {
     }
 
     fn session_mut(&mut self, sid: u64) -> &mut ImeSession {
+        self.ensure_session(sid);
+        self.sessions.get_mut(&sid).unwrap()
+    }
+
+    fn ensure_session(&mut self, sid: u64) {
         if !self.sessions.contains_key(&sid) {
             if self.sessions.len() >= MAX_SESSIONS {
                 if let Some(&evict_id) = self.sessions.keys().next() {
@@ -158,7 +169,12 @@ impl ServerState {
             let s = self.new_session();
             self.sessions.insert(sid, s);
         }
-        self.sessions.get_mut(&sid).unwrap()
+    }
+
+    fn log_marker(&mut self, sid: u64, op: &str) {
+        if !self.sensitive_sessions.contains(&sid) {
+            self.debug_log.marker(sid, op);
+        }
     }
 
     fn apply_patch_to_config(cfg: &mut ImeConfig, p: &ConfigPatch) {
@@ -218,61 +234,77 @@ impl ServerState {
                     self.engine.dict.estimated_memory_bytes() as f64 / (1024.0 * 1024.0)
                 )
             }
-            Request::Key { sid, event } => {
-                if !self.sessions.contains_key(&sid) {
-                    if self.sessions.len() >= MAX_SESSIONS {
-                        if let Some(&evict_id) = self.sessions.keys().next() {
-                            self.sessions.remove(&evict_id);
-                        }
-                    }
-                    let s = self.new_session();
-                    self.sessions.insert(sid, s);
+            Request::Key { sid, event, sensitive } => {
+                self.ensure_session(sid);
+                if sensitive {
+                    self.sensitive_sessions.insert(sid);
                 }
+                let log = self.debug_log.enabled && !self.sensitive_sessions.contains(&sid);
                 let previous_revision = self.engine.history.persistent_revision();
                 let sess = self.sessions.get_mut(&sid).unwrap();
+                let before = (log && !sess.is_idle()).then(|| sess.debug_snapshot());
                 let resp = sess.handle_key(&mut self.engine, Some(&mut self.user_dict), &event);
                 self.save_history_if_changed(previous_revision);
-                encode_response(&resp, t0.elapsed().as_micros() as u64)
+                let latency_us = t0.elapsed().as_micros() as u64;
+                if log {
+                    self.debug_log.input(InputEvent {
+                        sid, input: Input::Key(&event), before: before.as_ref(), after: &resp, latency_us,
+                    });
+                }
+                encode_response(&resp, latency_us)
             }
             Request::Select { sid, index } => {
-                if !self.sessions.contains_key(&sid) {
-                    if self.sessions.len() >= MAX_SESSIONS {
-                        if let Some(&evict_id) = self.sessions.keys().next() {
-                            self.sessions.remove(&evict_id);
-                        }
-                    }
-                    let s = self.new_session();
-                    self.sessions.insert(sid, s);
-                }
+                self.ensure_session(sid);
                 let previous_revision = self.engine.history.persistent_revision();
                 let sess = self.sessions.get_mut(&sid).unwrap();
                 let resp = sess.select_candidate_on_page(&mut self.engine, index);
                 self.save_history_if_changed(previous_revision);
-                encode_response(&resp, t0.elapsed().as_micros() as u64)
+                let latency_us = t0.elapsed().as_micros() as u64;
+                if self.debug_log.enabled && !self.sensitive_sessions.contains(&sid) {
+                    self.debug_log.input(InputEvent {
+                        sid, input: Input::Select(index), before: None, after: &resp, latency_us,
+                    });
+                }
+                encode_response(&resp, latency_us)
             }
-            Request::FocusIn { sid, surrounding } => {
+            Request::FocusIn { sid, surrounding, sensitive } => {
+                if sensitive {
+                    self.sensitive_sessions.insert(sid);
+                } else {
+                    self.sensitive_sessions.remove(&sid);
+                }
                 self.engine.history.reset_document();
                 let sess = self.session_mut(sid);
                 sess.focus_in(surrounding.as_deref());
-                format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
+                let reply = format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label());
+                self.log_marker(sid, "focus_in");
+                reply
             }
             Request::FocusOut { sid } => {
                 if let Some(sess) = self.sessions.get_mut(&sid) {
                     sess.focus_out();
                 }
+                self.log_marker(sid, "focus_out");
+                self.sensitive_sessions.remove(&sid);
                 "{\"ok\":true}".to_string()
             }
             Request::Reset { sid } => {
                 if let Some(sess) = self.sessions.get_mut(&sid) {
                     sess.reset();
                 }
+                self.log_marker(sid, "reset");
                 "{\"ok\":true}".to_string()
             }
             Request::Close { sid } => {
                 self.sessions.remove(&sid);
+                self.log_marker(sid, "close");
+                self.sensitive_sessions.remove(&sid);
                 "{\"ok\":true}".to_string()
             }
             Request::Config { sid, patch } => {
+                if let Some(enabled) = patch.enable_debug_log {
+                    self.debug_log.enabled = self.debug_log_forced || enabled;
+                }
                 Self::apply_patch_to_config(&mut self.default_config, &patch);
                 if let Some(w) = patch.mru_weight {
                     self.engine.config.w_mru = w.clamp(0.0, 2.0);
@@ -294,22 +326,32 @@ impl ServerState {
             Request::SetMode { sid, mode } => {
                 let sess = self.session_mut(sid);
                 sess.set_mode(mode);
-                format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
+                let reply = format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label());
+                self.log_marker(sid, "set_mode");
+                reply
             }
             Request::ToggleLatin { sid } => {
                 let sess = self.session_mut(sid);
                 sess.toggle_latin_mode();
-                format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
+                let reply = format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label());
+                self.log_marker(sid, "toggle_latin");
+                reply
             }
             Request::SetStyle { sid, style } => {
                 self.default_config.style = style;
                 let sess = self.session_mut(sid);
                 sess.set_style(style);
-                format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label())
+                let reply = format!("{{\"ok\":true,\"mode_label\":\"{}\"}}", sess.mode_label());
+                self.log_marker(sid, "set_style");
+                reply
             }
             Request::ClearHistory => match self.history_store.clear(&mut self.engine.history) {
                 Ok(()) => "{\"ok\":true}".to_string(),
                 Err(e) => encode_error(&format!("failed to clear history: {e}")),
+            },
+            Request::ClearDebugLog => match self.debug_log.clear() {
+                Ok(()) => "{\"ok\":true}".to_string(),
+                Err(e) => encode_error(&format!("failed to clear debug log: {e}")),
             },
             Request::ReloadDict => {
                 let path = self.user_dict.path().to_path_buf();
@@ -454,10 +496,25 @@ fn main() {
     let mut custom_romaji_path = default_custom_romaji_path();
     let mut keymap_path = default_keymap_path();
     let mut default_style = InputStyle::SkkHybrid;
+    let mut debug_log_path = debug_log::default_path();
+    let mut debug_log_forced = env::var("SUZURI_DEBUG_LOG").as_deref() == Ok("1");
 
-    let mut args = env::args().skip(1);
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "review-log" || arg == "log-review") {
+        args.next();
+        if let Err(e) = review_log::run(args, &mut io::stdout().lock()) {
+            eprintln!("suzuri-server review-log: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let mut args = args.map(|arg| arg.into_string().expect("expected valid UTF-8 argument"));
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--debug-log" => debug_log_forced = true,
+            "--debug-log-path" => {
+                debug_log_path = Some(PathBuf::from(args.next().expect("--debug-log-path needs path")));
+            }
             "--socket" => socket_path = PathBuf::from(args.next().expect("--socket needs path")),
             "--data-dir" => data_dir = Some(PathBuf::from(args.next().expect("--data-dir needs path"))),
             "--dict" => dict_override = Some(PathBuf::from(args.next().expect("--dict needs path"))),
@@ -485,7 +542,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 eprintln!(
-                    "suzuri-server [--socket PATH] [--data-dir DIR] [--dict PATH] [--model PATH] [--freq PATH] [--colloc PATH] [--sem PATH] [--english PATH] [--ja-en PATH] [--user-dict PATH] [--history PATH] [--romaji-tsv PATH] [--keymap-tsv PATH] [--style skk_hybrid|standard]"
+                    "suzuri-server [--socket PATH] [--data-dir DIR] [--dict PATH] [--model PATH] [--freq PATH] [--colloc PATH] [--sem PATH] [--english PATH] [--ja-en PATH] [--user-dict PATH] [--history PATH] [--romaji-tsv PATH] [--keymap-tsv PATH] [--style skk_hybrid|standard] [--debug-log] [--debug-log-path PATH]\nsuzuri-server review-log [PATH...] [--last N] [--json]"
                 );
                 return;
             }
@@ -752,6 +809,9 @@ fn main() {
             ..Default::default()
         },
         sessions: HashMap::new(),
+        sensitive_sessions: HashSet::new(),
+        debug_log: DebugLog::new(debug_log_path, debug_log_forced),
+        debug_log_forced,
     }));
 
     let active_clients = Arc::new(AtomicUsize::new(0));
@@ -785,6 +845,143 @@ fn main() {
 mod tests {
     use super::*;
 
+    fn debug_test_state(dir: &Path, enabled: bool, debug_log_forced: bool) -> ServerState {
+        let dict = SkkDict::from_str_skk(";; okuri-nasi entries.\nしゃしん /写真/写心/\n");
+        let mut engine = SuzuriSkkEngine::new(dict, None, EngineConfig::default());
+        ServerState {
+            history_store: HistoryStore::load(dir.join("history.tsv"), &mut engine.history),
+            user_dict: UserDictStore::load(dir.join("user.skk"), &mut engine.dict),
+            engine,
+            custom_romaji_path: dir.join("romaji.tsv"),
+            custom_romaji_rules: Vec::new(),
+            keymap_path: dir.join("keymap.tsv"),
+            keymap: KeyMap::default(),
+            default_config: ImeConfig::default(),
+            sessions: HashMap::new(),
+            sensitive_sessions: HashSet::new(),
+            debug_log: DebugLog::new(Some(dir.join("input.jsonl")), enabled),
+            debug_log_forced,
+        }
+    }
+
+    #[test]
+    fn startup_debug_log_opt_in_overrides_config_false() {
+        let dir = debug_log::TestDir::new();
+        let mut state = debug_test_state(&dir.0, true, true);
+        state.handle_request(parse_request(r#"{"op":"config","enable_debug_log":false}"#).unwrap());
+        state.handle_request(parse_request(r#"{"op":"focus_in","sid":5}"#).unwrap());
+        assert!(dir.0.join("input.jsonl").exists());
+    }
+
+    #[test]
+    fn debug_log_excludes_sensitive_sessions_and_keys_and_clears_via_rpc() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, false, false);
+        let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
+        send(r#"{"op":"focus_in","sid":5}"#);
+        send(r#"{"op":"key","sid":5,"sym":97,"unicode":"a"}"#);
+        assert!(!path.exists());
+        send(r#"{"op":"config","enable_debug_log":true}"#);
+        for line in [
+            r#"{"op":"focus_in","sid":7,"sensitive":true,"surrounding":"private"}"#,
+            r#"{"op":"key","sid":7,"sym":97,"unicode":"a","surrounding":"private"}"#,
+            r#"{"op":"select","sid":7,"index":0}"#,
+            r#"{"op":"reset","sid":7}"#,
+            r#"{"op":"focus_out","sid":7}"#,
+            r#"{"op":"focus_in","sid":8,"sensitive":true}"#,
+            r#"{"op":"close","sid":8}"#,
+            r#"{"op":"key","sid":9,"sym":97,"unicode":"a","sensitive":true}"#,
+            r#"{"op":"select","sid":9,"index":0}"#,
+        ] {
+            send(line);
+        }
+        assert!(!path.exists());
+        send(r#"{"op":"focus_in","sid":7,"sensitive":false}"#);
+        send(r#"{"op":"focus_in","sid":8,"sensitive":false}"#);
+        send(r#"{"op":"key","sid":7,"sym":97,"unicode":"a","surrounding":"outside一二三四五六七八九十天地玄黄宇宙"}"#);
+        let logged = fs::read_to_string(&path).unwrap();
+        assert_eq!(logged.lines().count(), 3);
+        assert!(logged.contains(r#""surrounding_tail":"一二三四五六七八九十天地玄黄宇宙""#));
+        assert!(!logged.contains("outside"));
+        send(r#"{"op":"config","enable_debug_log":false}"#);
+        send(r#"{"op":"reset","sid":7}"#);
+        assert_eq!(fs::read_to_string(&path).unwrap(), logged);
+        assert_eq!(send(r#"{"op":"clear_debug_log"}"#), r#"{"ok":true}"#);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn debug_log_does_not_count_retro_conversion_as_undo() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, true, false);
+        let request = r#"{"op":"key","sid":1,"sym":32,"ctrl":true,"shift":true,"surrounding":"今日はしゃしん"}"#;
+        let reply = state.handle_request(parse_request(request).unwrap());
+        assert!(reply.contains(r#""delete_surrounding_chars":4"#), "{reply}");
+        assert!(fs::read_to_string(&path).unwrap().contains(r#""undo_commit":false"#));
+        let mut out = Vec::new();
+        review_log::run([path.into_os_string(), "--json".into()].into_iter(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(r#""undos":0"#), "{out}");
+    }
+
+    #[test]
+    fn debug_log_counts_custom_cancel_and_backspace_during_conversion() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, true, false);
+        state.keymap.set_str(suzuri_ime_core::Action::Cancel, "Ctrl+k");
+        let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
+        send(r#"{"op":"key","sid":1,"sym":65288}"#);
+        for ch in "Syasin ".chars() {
+            send(&format!(
+                r#"{{"op":"key","sid":1,"sym":{},"unicode":"{ch}","shift":{}}}"#,
+                ch as u32,
+                ch.is_ascii_uppercase(),
+            ));
+        }
+        send(r#"{"op":"key","sid":1,"sym":65288}"#);
+        send(r#"{"op":"key","sid":1,"sym":107,"ctrl":true}"#);
+        let logged = fs::read_to_string(&path).unwrap();
+        assert_eq!(logged.matches(r#""cancelled":true"#).count(), 2);
+        assert!(logged.contains(r#""preedit_before":"▼写真","aux_up_before":"#));
+        let mut out = Vec::new();
+        review_log::run([path.into_os_string(), "--json".into()].into_iter(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(r#""cancellations":2"#), "{out}");
+        assert!(out.contains(r#""cancelled_preedits":[{"sid":1,"preedit":"▼写真"},{"sid":1,"preedit":"▽しゃしん"}]"#), "{out}");
+    }
+
+    #[test]
+    fn debug_log_records_actual_conversion_outcomes() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, true, false);
+        let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
+        send(r#"{"op":"config","bilingual_shift":false,"select_keys":"digits"}"#);
+        for ch in "Syasin ".chars() {
+            send(&format!(
+                r#"{{"op":"key","sid":1,"sym":{},"unicode":"{ch}","shift":{}}}"#,
+                ch as u32,
+                ch.is_ascii_uppercase(),
+            ));
+        }
+        send(r#"{"op":"key","sid":1,"sym":50,"unicode":"2"}"#);
+        send(r#"{"op":"key","sid":1,"sym":65288,"ctrl":true}"#);
+        send(r#"{"op":"key","sid":1,"sym":32,"unicode":" "}"#);
+        send(r#"{"op":"select","sid":1,"index":0}"#);
+        send(r#"{"op":"key","sid":1,"sym":89,"unicode":"Y","shift":true}"#);
+        send(r#"{"op":"key","sid":1,"sym":111,"unicode":"o"}"#);
+        send(r#"{"op":"key","sid":1,"sym":101,"unicode":"e","ctrl":true}"#);
+        send(r#"{"op":"key","sid":1,"sym":65307}"#);
+        let mut out = Vec::new();
+        review_log::run([path.into_os_string(), "--json".into()].into_iter(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(r#""candidate_selections":2,"non_top_1":1,"undos":1,"cancellations":1,"zero_candidate_conversions":1"#), "{out}");
+        assert!(out.contains(r#""before":"写心","replacement":"写真""#), "{out}");
+    }
+
     #[test]
     fn clear_history_is_not_undone_by_the_next_commit() {
         let dir = env::temp_dir().join(format!("suzuri-clear-history-{}", std::process::id()));
@@ -805,6 +1002,9 @@ mod tests {
             keymap: KeyMap::default(),
             default_config: ImeConfig::default(),
             sessions: HashMap::new(),
+            sensitive_sessions: HashSet::new(),
+            debug_log: DebugLog::new(None, false),
+            debug_log_forced: false,
         };
         let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
 

@@ -32,6 +32,7 @@ pub struct ConfigPatch {
     pub enable_dynamic_numeric: Option<bool>,
     pub enable_emoji_candidates: Option<bool>,
     pub enable_history_learning: Option<bool>,
+    pub enable_debug_log: Option<bool>,
     pub reset_mode_on_focus_in: Option<bool>,
     pub enable_latin_mode_switch: Option<bool>,
     pub mru_weight: Option<f32>,
@@ -44,6 +45,7 @@ pub enum Request {
     Key {
         sid: u64,
         event: KeyEvent,
+        sensitive: bool,
     },
     Select {
         sid: u64,
@@ -52,6 +54,7 @@ pub enum Request {
     FocusIn {
         sid: u64,
         surrounding: Option<String>,
+        sensitive: bool,
     },
     FocusOut {
         sid: u64,
@@ -79,6 +82,7 @@ pub enum Request {
     },
     ReloadDict,
     ClearHistory,
+    ClearDebugLog,
 }
 
 pub fn parse_request(line: &str) -> Result<Request, String> {
@@ -96,6 +100,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
             let surrounding_left = extract_str(line, "surrounding").filter(|s| !s.is_empty());
             Ok(Request::Key {
                 sid,
+                sensitive: extract_bool(line, "sensitive").unwrap_or(false),
                 event: KeyEvent {
                     sym,
                     unicode,
@@ -114,6 +119,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         "focus_in" => Ok(Request::FocusIn {
             sid,
             surrounding: extract_str(line, "surrounding").filter(|s| !s.is_empty()),
+            sensitive: extract_bool(line, "sensitive").unwrap_or(false),
         }),
         "focus_out" => Ok(Request::FocusOut { sid }),
         "reset" => Ok(Request::Reset { sid }),
@@ -181,6 +187,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
                 enable_dynamic_numeric: extract_bool(line, "enable_dynamic_numeric"),
                 enable_emoji_candidates: extract_bool(line, "enable_emoji_candidates"),
                 enable_history_learning: extract_bool(line, "enable_history_learning"),
+                enable_debug_log: extract_bool(line, "enable_debug_log"),
                 reset_mode_on_focus_in: extract_bool(line, "reset_mode_on_focus_in"),
                 enable_latin_mode_switch: extract_bool(line, "enable_latin_mode_switch"),
                 mru_weight: extract_f32(line, "mru_weight"),
@@ -211,6 +218,7 @@ pub fn parse_request(line: &str) -> Result<Request, String> {
         }
         "reload_dict" => Ok(Request::ReloadDict),
         "clear_history" => Ok(Request::ClearHistory),
+        "clear_debug_log" => Ok(Request::ClearDebugLog),
         other => Err(format!("unknown op: {other}")),
     }
 }
@@ -310,7 +318,7 @@ fn find_key_value_start<'a>(json: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn extract_str(json: &str, key: &str) -> Option<String> {
+pub fn extract_str(json: &str, key: &str) -> Option<String> {
     let val = find_key_value_start(json, key)?;
     if !val.starts_with('"') {
         return None;
@@ -329,6 +337,8 @@ fn extract_str(json: &str, key: &str) -> Option<String> {
                     'n' => out.push('\n'),
                     'r' => out.push('\r'),
                     't' => out.push('\t'),
+                    'b' => out.push('\u{0008}'),
+                    'f' => out.push('\u{000c}'),
                     'u' => {
                         let hex: String = chars.by_ref().take(4).collect();
                         if let Ok(code) = u32::from_str_radix(&hex, 16) {
@@ -346,7 +356,7 @@ fn extract_str(json: &str, key: &str) -> Option<String> {
     None
 }
 
-fn extract_u64(json: &str, key: &str) -> Option<u64> {
+pub fn extract_u64(json: &str, key: &str) -> Option<u64> {
     let val = find_key_value_start(json, key)?;
     let digits: String = val.chars().take_while(|c| c.is_ascii_digit()).collect();
     if digits.is_empty() {
@@ -369,7 +379,7 @@ fn extract_f32(json: &str, key: &str) -> Option<f32> {
     }
 }
 
-fn extract_bool(json: &str, key: &str) -> Option<bool> {
+pub fn extract_bool(json: &str, key: &str) -> Option<bool> {
     let val = find_key_value_start(json, key)?;
     if val.starts_with("true") {
         Some(true)

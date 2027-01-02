@@ -31,7 +31,9 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <cerrno>
 #include <cstdlib>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace {
@@ -66,6 +68,49 @@ QString userDictPath() { return xdgDataHome() + "/suzuri-ime/user_dict.utf8.skk"
 QString historyPath() { return xdgDataHome() + "/suzuri-ime/history.tsv"; }
 QString customRomajiPath() { return xdgConfigHome() + "/suzuri-ime/romaji.tsv"; }
 QString keymapPath() { return xdgConfigHome() + "/suzuri-ime/keymap.tsv"; }
+
+QString debugLogPath() {
+    if (const char *path = std::getenv("SUZURI_DEBUG_LOG_PATH"); path && *path) {
+        return QFile::decodeName(path);
+    }
+    if (const char *state = std::getenv("XDG_STATE_HOME"); state && *state) {
+        return QFile::decodeName(state) + "/suzuri-ime/debug-input.jsonl";
+    }
+    return QDir::homePath() + "/.local/state/suzuri-ime/debug-input.jsonl";
+}
+
+bool clearLocalDebugLogs() {
+    const QString path = QDir::current().absoluteFilePath(debugLogPath());
+    const QFileInfo fileInfo(path);
+    const QString parent = fileInfo.absolutePath();
+    for (QString dir = parent;;) {
+        if (QFileInfo(dir).isSymLink()) {
+            return false;
+        }
+        if (dir == "/") {
+            break;
+        }
+        dir = QFileInfo(dir).absolutePath();
+    }
+    struct stat info {};
+    if (lstat(QFile::encodeName(parent).constData(), &info) != 0) {
+        return errno == ENOENT;
+    }
+    if (!S_ISDIR(info.st_mode) || info.st_uid != getuid() || (info.st_mode & 0022) != 0) {
+        return false;
+    }
+    bool removed = true;
+    for (int generation = 0; generation <= 3; ++generation) {
+        const QString name = generation == 0 ? path : path + "." + QString::number(generation);
+        if (lstat(QFile::encodeName(name).constData(), &info) != 0) {
+            removed = (errno == ENOENT) && removed;
+        } else if (!S_ISREG(info.st_mode) || info.st_uid != getuid() || info.st_nlink != 1 ||
+                   !QFile::remove(name)) {
+            removed = false;
+        }
+    }
+    return removed;
+}
 
 bool sendServerRpc(const QJsonObject &req, QJsonObject &replyOut, bool *connected = nullptr) {
     QLocalSocket sock;
@@ -653,6 +698,21 @@ private:
         sForm->addRow("サーバー起動コマンド:", serverCmdEdit_);
         vbox->addWidget(srvBox);
 
+        auto *debugBox = new QGroupBox("入力デバッグログ", w);
+        auto *debugForm = new QFormLayout(debugBox);
+        enableDebugLogCheck_ = new QCheckBox("キー・変換操作を端末内に記録する（パスワード・機密欄を除く）", debugBox);
+        debugForm->addRow(enableDebugLogCheck_);
+        auto *logPath = new QLabel("既定の保存先: " + debugLogPath()
+                                   + "\n確認コマンド: suzuri-server review-log", debugBox);
+        logPath->setTextFormat(Qt::PlainText);
+        logPath->setWordWrap(true);
+        logPath->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        debugForm->addRow(logPath);
+        auto *clearLog = new QPushButton("入力デバッグログを削除", debugBox);
+        connect(clearLog, &QPushButton::clicked, this, [this]() { clearDebugLogs(); });
+        debugForm->addRow(clearLog);
+        vbox->addWidget(debugBox);
+
         vbox->addStretch();
         return w;
     }
@@ -973,6 +1033,7 @@ private:
         showAnnCheck_->setChecked(true);
         showMarkersCheck_->setChecked(true);
         learnCheck_->setChecked(true);
+        enableDebugLogCheck_->setChecked(false);
         mruWeightSpin_->setValue(0.20);
         corrWeightSpin_->setValue(3.50);
         autoStartCheck_->setChecked(true);
@@ -1017,6 +1078,7 @@ private:
         showAnnCheck_->setChecked(getBool("ShowAnnotations", true));
         showMarkersCheck_->setChecked(getBool("ShowSkkMarkers", true));
         learnCheck_->setChecked(getBool("EnableHistoryLearning", true));
+        enableDebugLogCheck_->setChecked(getBool("EnableDebugLog", false));
         if (kv.contains("MruWeight")) mruWeightSpin_->setValue(kv["MruWeight"].toDouble());
         if (kv.contains("CorrectionWeight")) corrWeightSpin_->setValue(kv["CorrectionWeight"].toDouble());
         autoStartCheck_->setChecked(getBool("AutoStartServer", true));
@@ -1067,6 +1129,7 @@ private:
             {"ShowAnnotations", boolIni(showAnnCheck_->isChecked())},
             {"ShowSkkMarkers", boolIni(showMarkersCheck_->isChecked())},
             {"EnableHistoryLearning", boolIni(learnCheck_->isChecked())},
+            {"EnableDebugLog", boolIni(enableDebugLogCheck_->isChecked())},
             {"MruWeight", QString::number(mruWeightSpin_->value(), 'f', 2)},
             {"CorrectionWeight", QString::number(corrWeightSpin_->value(), 'f', 2)},
             {"AutoStartServer", boolIni(autoStartCheck_->isChecked())},
@@ -1130,6 +1193,7 @@ private:
             {"enable_dynamic_numeric", dynNumCheck_->isChecked()},
             {"enable_emoji_candidates", emojiCheck_->isChecked()},
             {"enable_history_learning", learnCheck_->isChecked()},
+            {"enable_debug_log", enableDebugLogCheck_->isChecked()},
             {"reset_mode_on_focus_in", resetOnFocusCheck_->isChecked()},
             {"enable_latin_mode_switch", enableLatinSwitchCheck_->isChecked()},
             {"mru_weight", mruWeightSpin_->value()},
@@ -1294,6 +1358,17 @@ private:
         statusBar()->showMessage("学習履歴を削除しました", 4000);
     }
 
+    void clearDebugLogs() {
+        QJsonObject reply;
+        bool daemonRunning = false;
+        if (!sendServerRpc({{"op", "clear_debug_log"}}, reply, &daemonRunning) &&
+            (daemonRunning || !clearLocalDebugLogs())) {
+            QMessageBox::warning(this, "エラー", "入力デバッグログを削除できませんでした。");
+            return;
+        }
+        statusBar()->showMessage("入力デバッグログを削除しました（有効な場合、次の操作から再作成されます）", 4000);
+    }
+
     void loadHistory() {
         QFile f(historyPath());
         if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -1365,6 +1440,7 @@ private:
     QCheckBox *showAnnCheck_ = nullptr;
     QCheckBox *showMarkersCheck_ = nullptr;
     QCheckBox *learnCheck_ = nullptr;
+    QCheckBox *enableDebugLogCheck_ = nullptr;
     QDoubleSpinBox *mruWeightSpin_ = nullptr;
     QDoubleSpinBox *corrWeightSpin_ = nullptr;
     QCheckBox *autoStartCheck_ = nullptr;
