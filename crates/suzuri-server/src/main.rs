@@ -143,6 +143,7 @@ struct ServerState {
     sessions: HashMap<u64, ImeSession>,
     sensitive_sessions: HashSet<u64>,
     debug_log: DebugLog,
+    debug_log_forced: bool,
 }
 
 impl ServerState {
@@ -303,7 +304,7 @@ impl ServerState {
             }
             Request::Config { sid, patch } => {
                 if let Some(enabled) = patch.enable_debug_log {
-                    self.debug_log.enabled = enabled;
+                    self.debug_log.enabled = self.debug_log_forced || enabled;
                 }
                 Self::apply_patch_to_config(&mut self.default_config, &patch);
                 if let Some(w) = patch.mru_weight {
@@ -497,7 +498,7 @@ fn main() {
     let mut keymap_path = default_keymap_path();
     let mut default_style = InputStyle::SkkHybrid;
     let mut debug_log_path = debug_log::default_path();
-    let mut enable_debug_log = env::var("SUZURI_DEBUG_LOG").as_deref() == Ok("1");
+    let mut debug_log_forced = env::var("SUZURI_DEBUG_LOG").as_deref() == Ok("1");
 
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "review-log" || arg == "log-review") {
@@ -511,7 +512,7 @@ fn main() {
     let mut args = args.map(|arg| arg.into_string().expect("expected valid UTF-8 argument"));
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--debug-log" => enable_debug_log = true,
+            "--debug-log" => debug_log_forced = true,
             "--debug-log-path" => {
                 debug_log_path = Some(PathBuf::from(args.next().expect("--debug-log-path needs path")));
             }
@@ -810,7 +811,8 @@ fn main() {
         },
         sessions: HashMap::new(),
         sensitive_sessions: HashSet::new(),
-        debug_log: DebugLog::new(debug_log_path, enable_debug_log),
+        debug_log: DebugLog::new(debug_log_path, debug_log_forced),
+        debug_log_forced,
     }));
 
     let active_clients = Arc::new(AtomicUsize::new(0));
@@ -844,25 +846,39 @@ fn main() {
 mod tests {
     use super::*;
 
-    #[test]
-    fn debug_log_excludes_sensitive_sessions_and_keys_and_clears_via_rpc() {
-        let dir = debug_log::TestDir::new();
-        let path = dir.0.join("input.jsonl");
+    fn debug_test_state(dir: &Path, enabled: bool, debug_log_forced: bool) -> ServerState {
         let dict = SkkDict::from_str_skk(";; okuri-nasi entries.\nしゃしん /写真/写心/\n");
         let mut engine = SuzuriSkkEngine::new(dict, None, EngineConfig::default());
-        let mut state = ServerState {
-            history_store: HistoryStore::load(dir.0.join("history.tsv"), &mut engine.history),
-            user_dict: UserDictStore::load(dir.0.join("user.skk"), &mut engine.dict),
+        ServerState {
+            history_store: HistoryStore::load(dir.join("history.tsv"), &mut engine.history),
+            user_dict: UserDictStore::load(dir.join("user.skk"), &mut engine.dict),
             engine,
-            custom_romaji_path: dir.0.join("romaji.tsv"),
+            custom_romaji_path: dir.join("romaji.tsv"),
             custom_romaji_rules: Vec::new(),
-            keymap_path: dir.0.join("keymap.tsv"),
+            keymap_path: dir.join("keymap.tsv"),
             keymap: KeyMap::default(),
             default_config: ImeConfig::default(),
             sessions: HashMap::new(),
             sensitive_sessions: HashSet::new(),
-            debug_log: DebugLog::new(Some(path.clone()), false),
-        };
+            debug_log: DebugLog::new(Some(dir.join("input.jsonl")), enabled),
+            debug_log_forced,
+        }
+    }
+
+    #[test]
+    fn startup_debug_log_opt_in_overrides_config_false() {
+        let dir = debug_log::TestDir::new();
+        let mut state = debug_test_state(&dir.0, true, true);
+        state.handle_request(parse_request(r#"{"op":"config","enable_debug_log":false}"#).unwrap());
+        state.handle_request(parse_request(r#"{"op":"focus_in","sid":5}"#).unwrap());
+        assert!(dir.0.join("input.jsonl").exists());
+    }
+
+    #[test]
+    fn debug_log_excludes_sensitive_sessions_and_keys_and_clears_via_rpc() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, false, false);
         let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
         send(r#"{"op":"focus_in","sid":5}"#);
         send(r#"{"op":"key","sid":5,"sym":97,"unicode":"a"}"#);
@@ -900,21 +916,7 @@ mod tests {
     fn debug_log_records_actual_conversion_outcomes() {
         let dir = debug_log::TestDir::new();
         let path = dir.0.join("input.jsonl");
-        let dict = SkkDict::from_str_skk(";; okuri-nasi entries.\nしゃしん /写真/写心/\n");
-        let mut engine = SuzuriSkkEngine::new(dict, None, EngineConfig::default());
-        let mut state = ServerState {
-            history_store: HistoryStore::load(dir.0.join("history.tsv"), &mut engine.history),
-            user_dict: UserDictStore::load(dir.0.join("user.skk"), &mut engine.dict),
-            engine,
-            custom_romaji_path: dir.0.join("romaji.tsv"),
-            custom_romaji_rules: Vec::new(),
-            keymap_path: dir.0.join("keymap.tsv"),
-            keymap: KeyMap::default(),
-            default_config: ImeConfig::default(),
-            sessions: HashMap::new(),
-            sensitive_sessions: HashSet::new(),
-            debug_log: DebugLog::new(Some(path.clone()), true),
-        };
+        let mut state = debug_test_state(&dir.0, true, false);
         let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
         send(r#"{"op":"config","bilingual_shift":false,"select_keys":"digits"}"#);
         for ch in "Syasin ".chars() {
@@ -961,6 +963,7 @@ mod tests {
             sessions: HashMap::new(),
             sensitive_sessions: HashSet::new(),
             debug_log: DebugLog::new(None, false),
+            debug_log_forced: false,
         };
         let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
 
