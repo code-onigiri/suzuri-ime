@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 
-use crate::debug_log::{self, is_cancel, json_string};
+use suzuri_ime_core::keysym;
+
+use crate::debug_log::{self, json_string};
 use crate::protocol::{extract_bool, extract_str, extract_u64};
 
 const USAGE: &str = "suzuri-server review-log [PATH...] [--last N] [--json]";
@@ -68,10 +70,15 @@ impl Summary {
         let miss = flag("zero_candidate_conversion");
         let preedit_before = string("preedit_before");
         let cand_count_before = number("cand_count_before");
-        let cancelled = flag("handled")
-            && is_cancel(number("sym") as u32, flag("ctrl"))
-            && (!preedit_before.is_empty() || cand_count_before > 0)
-            && (preedit_before != preedit || cand_count_before != number("cand_count"));
+        let cancelled = extract_bool(line, "cancelled").unwrap_or_else(|| {
+            let sym = number("sym");
+            let cancel_key = sym == u64::from(keysym::ESCAPE)
+                || (flag("ctrl") && matches!(sym, 0x67 | 0x47));
+            flag("handled")
+                && cancel_key
+                && (!preedit_before.is_empty() || cand_count_before > 0)
+                && (preedit_before != preedit || cand_count_before != number("cand_count"))
+        });
         let selection = extract_u64(line, "selected_rank").or_else(|| {
             (op == "select" && extract_bool(line, "selection_valid") != Some(false))
                 .then(|| extract_u64(line, "index").map(|index| index.saturating_add(1)))

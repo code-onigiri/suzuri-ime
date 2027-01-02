@@ -244,6 +244,7 @@ pub struct ImeResponse {
     pub committed_candidate: Option<usize>,
     pub zero_candidate_conversion: bool,
     pub undo_commit: bool,
+    pub cancelled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -986,7 +987,7 @@ impl ImeSession {
         if self.keymap.matches(Action::Cancel, ev) {
             self.phase = Phase::Idle;
             self.sticky_armed = false;
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // #1 Function keys F6-F10 (KeyMap customizable!)
@@ -1857,7 +1858,7 @@ impl ImeSession {
         // Cancel conversion back to `▽` composing (KeyMap customizable + Backspace)
         if self.keymap.matches(Action::Cancel, ev) || ev.sym == keysym::BACKSPACE {
             self.cancel_converting_to_composing();
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // Commit on Enter or Ctrl-j (KeyMap customizable)
@@ -2062,7 +2063,7 @@ impl ImeSession {
     fn std_handle_composing(&mut self, engine: &mut SuzuriSkkEngine, ev: &KeyEvent) -> ImeResponse {
         if self.keymap.matches(Action::Cancel, ev) {
             self.phase = Phase::Idle;
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // #1 Function keys F6-F10 (KeyMap customizable)
@@ -2322,7 +2323,7 @@ impl ImeSession {
         // Cancel back to raw composing hiragana
         if self.keymap.matches(Action::Cancel, ev) || ev.sym == keysym::BACKSPACE {
             self.cancel_converting_to_composing();
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // Commit all segments
@@ -2588,7 +2589,7 @@ impl ImeSession {
         if nested_idle && (ev.sym == keysym::ESCAPE || (ev.ctrl && ev.sym == 0x0067)) {
             self.phase = Phase::Idle;
             self.flash_aux = "辞書登録をキャンセルしました".to_string();
-            return self.build_response(true, String::new(), 0);
+            return self.cancelled_response();
         }
 
         // Backspace when nested is idle deletes from committed registration text
@@ -2646,6 +2647,7 @@ impl ImeSession {
             let mut resp = self.build_response(true, String::new(), 0);
             resp.selected_candidate = sub_resp.selected_candidate;
             resp.zero_candidate_conversion = sub_resp.zero_candidate_conversion;
+            resp.cancelled = sub_resp.cancelled;
             return resp;
         }
         self.build_response(true, String::new(), 0)
@@ -3430,6 +3432,12 @@ impl ImeSession {
         }
     }
 
+    fn cancelled_response(&self) -> ImeResponse {
+        let mut resp = self.build_response(true, String::new(), 0);
+        resp.cancelled = true;
+        resp
+    }
+
     fn zero_candidate_response(&self) -> ImeResponse {
         let mut resp = self.build_response(true, String::new(), 0);
         resp.zero_candidate_conversion = true;
@@ -3621,6 +3629,7 @@ impl ImeSession {
             committed_candidate: None,
             zero_candidate_conversion: false,
             undo_commit: false,
+            cancelled: false,
         }
     }
 }

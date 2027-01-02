@@ -7,7 +7,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use suzuri_ime_core::{ImeResponse, KeyEvent, keysym};
+use suzuri_ime_core::{ImeResponse, KeyEvent};
 
 use crate::protocol::push_escaped;
 
@@ -270,7 +270,11 @@ impl DebugLog {
                 .unwrap_or(after.cand_cursor),
             after.zero_candidate_conversion,
         );
-        let _ = write!(line, ",\"undo_commit\":{}", after.undo_commit);
+        let _ = write!(
+            line,
+            ",\"undo_commit\":{},\"cancelled\":{}",
+            after.undo_commit, after.cancelled,
+        );
         if let Some(index) = index {
             let _ = write!(
                 line,
@@ -289,12 +293,10 @@ impl DebugLog {
         string_field(&mut line, "preedit", &preedit(after));
         string_field(&mut line, "commit", &after.commit);
         string_field(&mut line, "aux_up", &after.aux_up);
-        if let Some(previous) = before {
-            let previous_preedit = preedit(previous);
-            if !previous_preedit.is_empty() || previous.total_candidates != 0 {
-                let _ = write!(line, ",\"cand_count_before\":{}", previous.total_candidates);
-                string_field(&mut line, "preedit_before", &previous_preedit);
-            }
+        if let Some(previous) = before.filter(|_| after.cancelled) {
+            let _ = write!(line, ",\"cand_count_before\":{}", previous.total_candidates);
+            string_field(&mut line, "preedit_before", &preedit(previous));
+            string_field(&mut line, "aux_up_before", &previous.aux_up);
         }
         if let Some(text) = key
             .and_then(|k| k.surrounding_left.as_deref())
@@ -330,10 +332,6 @@ pub struct InputEvent<'a> {
     pub before: Option<&'a ImeResponse>,
     pub after: &'a ImeResponse,
     pub latency_us: u64,
-}
-
-pub fn is_cancel(sym: u32, ctrl: bool) -> bool {
-    sym == keysym::ESCAPE || (ctrl && matches!(sym, 0x67 | 0x47))
 }
 
 fn preedit(response: &ImeResponse) -> String {

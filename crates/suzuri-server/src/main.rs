@@ -242,8 +242,7 @@ impl ServerState {
                 let log = self.debug_log.enabled && !self.sensitive_sessions.contains(&sid);
                 let previous_revision = self.engine.history.persistent_revision();
                 let sess = self.sessions.get_mut(&sid).unwrap();
-                let before = (log && debug_log::is_cancel(event.sym, event.ctrl))
-                    .then(|| sess.debug_snapshot());
+                let before = (log && !sess.is_idle()).then(|| sess.debug_snapshot());
                 let resp = sess.handle_key(&mut self.engine, Some(&mut self.user_dict), &event);
                 self.save_history_if_changed(previous_revision);
                 let latency_us = t0.elapsed().as_micros() as u64;
@@ -925,6 +924,33 @@ mod tests {
         review_log::run([path.into_os_string(), "--json".into()].into_iter(), &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains(r#""undos":0"#), "{out}");
+    }
+
+    #[test]
+    fn debug_log_counts_custom_cancel_and_backspace_during_conversion() {
+        let dir = debug_log::TestDir::new();
+        let path = dir.0.join("input.jsonl");
+        let mut state = debug_test_state(&dir.0, true, false);
+        state.keymap.set_str(suzuri_ime_core::Action::Cancel, "Ctrl+k");
+        let mut send = |line: &str| state.handle_request(parse_request(line).unwrap());
+        send(r#"{"op":"key","sid":1,"sym":65288}"#);
+        for ch in "Syasin ".chars() {
+            send(&format!(
+                r#"{{"op":"key","sid":1,"sym":{},"unicode":"{ch}","shift":{}}}"#,
+                ch as u32,
+                ch.is_ascii_uppercase(),
+            ));
+        }
+        send(r#"{"op":"key","sid":1,"sym":65288}"#);
+        send(r#"{"op":"key","sid":1,"sym":107,"ctrl":true}"#);
+        let logged = fs::read_to_string(&path).unwrap();
+        assert_eq!(logged.matches(r#""cancelled":true"#).count(), 2);
+        assert!(logged.contains(r#""preedit_before":"▼写真","aux_up_before":"#));
+        let mut out = Vec::new();
+        review_log::run([path.into_os_string(), "--json".into()].into_iter(), &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(r#""cancellations":2"#), "{out}");
+        assert!(out.contains(r#""cancelled_preedits":[{"sid":1,"preedit":"▼写真"},{"sid":1,"preedit":"▽しゃしん"}]"#), "{out}");
     }
 
     #[test]
