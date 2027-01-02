@@ -244,6 +244,7 @@ void SuzuriEngine::pushConfigToServer() {
     p.enableDynamicNumeric = *config_.enableDynamicNumeric;
     p.enableEmojiCandidates = *config_.enableEmojiCandidates;
     p.enableHistoryLearning = *config_.enableHistoryLearning;
+    p.enableDebugLog = *config_.enableDebugLog;
     p.resetModeOnFocusIn = *config_.resetModeOnFocusIn;
     p.enableLatinModeSwitch = *config_.enableLatinModeSwitch;
     auto parseDoubleOr = [](const std::string &s, double fallback) -> double {
@@ -365,7 +366,10 @@ void SuzuriEngine::activate(const fcitx::InputMethodEntry &, fcitx::InputContext
     auto *ic = event.inputContext();
     auto *state = ic->propertyFor(&factory_);
     std::string label;
-    if (client_.sendFocusIn(sessionId(ic), extractSurroundingLeft(ic), label) && !label.empty()) {
+    const auto caps = ic->capabilityFlags();
+    const bool sensitive = caps.test(fcitx::CapabilityFlag::Password) ||
+                           caps.test(fcitx::CapabilityFlag::Sensitive);
+    if (client_.sendFocusIn(sessionId(ic), extractSurroundingLeft(ic), sensitive, label) && !label.empty()) {
         state->modeLabel = label;
     }
     if (menuAction_) {
@@ -395,6 +399,11 @@ std::string SuzuriEngine::subModeLabelImpl(const fcitx::InputMethodEntry &,
 }
 
 void SuzuriEngine::selectCandidate(fcitx::InputContext *ic, int index) {
+    const auto caps = ic->capabilityFlags();
+    if (caps.test(fcitx::CapabilityFlag::Password) ||
+        caps.test(fcitx::CapabilityFlag::Sensitive)) {
+        return;
+    }
     ServerResponse resp;
     if (client_.sendSelect(sessionId(ic), index, resp)) {
         applyResponse(ic, resp);

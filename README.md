@@ -271,6 +271,14 @@ sudo cmake --install suzuri-settings/build
 6. **カスタムローマ字**: `~/.config/suzuri-ime/romaji.tsv` の編集・即時再読込
 7. **履歴・テスト**: 学習履歴 (`history.tsv`) の閲覧・消去、および稼働中 `suzuri-server` へのライブ試し打ち（左文脈・読み・所要 μs・候補一覧の確認）
 
+### 入力デバッグログ（既定 OFF）
+
+変換の問題を調べるときは、「表示・学習・接続」タブで入力デバッグログを有効にして保存します。キー・変換候補・確定文字列・カーソル直前の最大 16 文字などを端末内に記録します。パスワード・機密欄は対象外ですが、ほかの欄の個人情報は記録されうるため、ログや集計結果をそのまま共有しないでください。
+
+保存先は `$SUZURI_DEBUG_LOG_PATH`、未設定の場合は `$XDG_STATE_HOME/suzuri-ime/debug-input.jsonl`（`XDG_STATE_HOME` 未設定時は `~/.local/state/suzuri-ime/debug-input.jsonl`）です。ファイルの権限は `0600`、各ファイルは最大 5 MiB で、過去 3 世代まで保持します。調査後はチェックを外して保存し、同じタブからログを削除できます。
+
+`suzuri-server review-log` は既定のログを古い世代から読み、上位以外の候補の選択・確定、取り消し後の再変換、キャンセル、候補なしの変換を集計します。別の保存先を使った場合はパスを古い順に指定してください。`--last N` で直近の注目イベント数（既定 20）、`--json` で JSON 出力を指定できます。
+
 ---
 
 ## 全 27 アクション・カスタムキーマップ (`keymap.tsv`)
@@ -383,6 +391,8 @@ suzuri-server
   [--romaji-tsv PATH]     カスタムローマ字パス（既定: ~/.config/suzuri-ime/romaji.tsv）
   [--keymap-tsv PATH]     カスタムキーマップパス（既定: ~/.config/suzuri-ime/keymap.tsv）
   [--style skk_hybrid|standard]  初期入力スタイル（既定: skk_hybrid）
+  [--debug-log]           起動時に入力デバッグログを有効化（SUZURI_DEBUG_LOG=1 でも可）
+  [--debug-log-path PATH] 入力デバッグログの保存先を指定（既定: 上記参照）
 ```
 
 ---

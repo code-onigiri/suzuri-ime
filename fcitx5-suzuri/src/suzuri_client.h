@@ -57,6 +57,7 @@ struct ClientConfigPayload {
     bool enableDynamicNumeric = true;
     bool enableEmojiCandidates = true;
     bool enableHistoryLearning = true;
+    bool enableDebugLog = false;
     bool resetModeOnFocusIn = false;
     bool enableLatinModeSwitch = false;
     double mruWeight = 0.20;
@@ -76,7 +77,8 @@ public:
                  ServerResponse &out);
 
     bool sendSelect(uint64_t sid, int index, ServerResponse &out);
-    bool sendFocusIn(uint64_t sid, const std::string &surroundingLeft, std::string &modeLabelOut);
+    bool sendFocusIn(uint64_t sid, const std::string &surroundingLeft, bool sensitive,
+                     std::string &modeLabelOut);
     bool sendFocusOut(uint64_t sid);
     bool sendReset(uint64_t sid);
     bool sendConfig(const ClientConfigPayload &cfg);

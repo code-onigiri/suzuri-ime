@@ -332,10 +332,12 @@ bool SuzuriClient::sendSelect(uint64_t sid, int index, ServerResponse &out) {
 }
 
 bool SuzuriClient::sendFocusIn(uint64_t sid, const std::string &surroundingLeft,
-                               std::string &modeLabelOut) {
+                               bool sensitive, std::string &modeLabelOut) {
     std::ostringstream os;
     os << "{\"op\":\"focus_in\",\"sid\":" << sid;
-    if (!surroundingLeft.empty()) {
+    if (sensitive) {
+        os << ",\"sensitive\":true";
+    } else if (!surroundingLeft.empty()) {
         os << ",\"surrounding\":\"" << jsonEscape(surroundingLeft) << "\"";
     }
     os << "}";
@@ -393,6 +395,7 @@ bool SuzuriClient::sendConfig(const ClientConfigPayload &cfg) {
        << ",\"enable_dynamic_numeric\":" << bstr(cfg.enableDynamicNumeric)
        << ",\"enable_emoji_candidates\":" << bstr(cfg.enableEmojiCandidates)
        << ",\"enable_history_learning\":" << bstr(cfg.enableHistoryLearning)
+       << ",\"enable_debug_log\":" << bstr(cfg.enableDebugLog)
        << ",\"reset_mode_on_focus_in\":" << bstr(cfg.resetModeOnFocusIn)
        << ",\"enable_latin_mode_switch\":" << bstr(cfg.enableLatinModeSwitch)
        << ",\"mru_weight\":" << cfg.mruWeight
